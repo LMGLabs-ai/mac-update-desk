@@ -1,0 +1,10 @@
+*
+!/.gitignore
+!/desk.py
+!/test_desk.py
+!/Update Desk.command
+!/README.md
+!/SECURITY.md
+!/UpdateDesk.swift
+!/build-app.sh
+!/AppIcon.swift

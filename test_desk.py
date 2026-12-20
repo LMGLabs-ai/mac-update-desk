@@ -1,0 +1,549 @@
+import contextlib
+import io
+import json
+import os
+import pty
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import call, patch
+
+import desk
+
+
+def report(name="widget", pinned=False, version="1.2"):
+    row = dict(name=name, installed_versions=["1.0"], current_version=version, pinned=pinned)
+    return json.dumps(dict(formulae=[row], casks=[]))
+
+
+class DeskTests(unittest.TestCase):
+    def setUp(self):
+        self.output = io.StringIO()
+        capture = contextlib.redirect_stdout(self.output)
+        capture.__enter__()
+        self.addCleanup(capture.__exit__, None, None, None)
+
+    def test_default_only_scans(self):
+        calls = []
+
+        def run(args):
+            calls.append(args)
+            return report()
+
+        self.assertIn("formula:widget  1.0 → 1.2", desk.main([], run))
+        self.assertEqual(calls, [["outdated", "--json=v2", "--greedy"]])
+
+    def test_invalid_inventory_stops_before_any_upgrade(self):
+        for raw in [report("--all"), report("a\nb"), report(version="1\x1b"),
+                    report(pinned=None), "{}", "not json", '{"formulae":[],"casks":{}}']:
+            with self.subTest(raw=raw), self.assertRaises(desk.Stop):
+                desk.main([], lambda args: raw)
+
+    def test_batch_rechecks_then_upgrades_and_verifies(self):
+        calls = []
+        responses = iter([report(), report(), "", '{"formulae":[],"casks":[]}'])
+
+        def run(args):
+            calls.append(args)
+            return next(responses)
+
+        result = desk.main(["--apply", "formula:widget"], run)
+        self.assertIn("no longer outdated", result)
+        self.assertEqual([args for args in calls if args[0] != "outdated"],
+                         [["upgrade", "--formula", "--", "widget"]])
+
+    def test_no_partial_batch_on_invalid_or_changed_selection(self):
+        for name, initial, fresh in [
+            ("widget", report(pinned=True), report()),
+            ("widget", report(), report(version="2")),
+            ("widget", report(), report(pinned=True)),
+            ("org/tap/widget", report("org/tap/widget"), report()),
+            ("--all", report(), report()),
+            ("widget", report(), report()),
+        ]:
+            responses = iter([initial, fresh])
+
+            def run(args):
+                self.assertEqual(args[0], "outdated")
+                return next(responses)
+
+            keys = ["formula:" + name]
+            if name == "widget" and initial == fresh:
+                keys.append("formula:missing")
+            with self.assertRaises(desk.Stop):
+                desk.main(["--apply", *keys], run)
+
+    def test_cancelled_picker_only_scans(self):
+        calls = []
+        result = desk.main(["--pick"], lambda args: calls.append(args) or report(),
+                           ask=lambda prompt: "")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("Cancelled", result)
+
+    def test_recurring_allowlist_skips_current_and_held(self):
+        calls = []
+        rows = json.loads(report())
+        rows["formulae"].append(json.loads(report("fixed", True))["formulae"][0])
+        responses = iter([json.dumps(rows), json.dumps(rows), "", report("fixed", True)])
+
+        def run(args):
+            calls.append(args)
+            return next(responses)
+
+        desk.main(["--auto", "formula:absent", "formula:fixed", "formula:widget"], run)
+        self.assertEqual(calls[2], ["upgrade", "--formula", "--", "widget"])
+
+    def test_cask_uses_checksum_and_no_quit(self):
+        rows = json.loads(report())
+        rows["casks"], rows["formulae"] = rows["formulae"], []
+        calls = []
+
+        def run(args):
+            calls.append(args)
+            return json.dumps(rows)
+
+        with self.assertRaisesRegex(desk.Stop, "still reported"):
+            desk.main(["--apply", "cask:widget"], run)
+        self.assertEqual(calls[2], ["upgrade", "--cask", "--greedy", "--require-sha", "--no-quit", "--", "widget"])
+
+    def test_auto_cannot_target_casks_or_options(self):
+        for key in ["cask:widget", "formula:--all", "formula:org/tap/tool"]:
+            with self.assertRaises(desk.Stop):
+                desk.main(["--auto", key], lambda args: self.fail("unexpected command"))
+
+    def test_no_updates_is_a_noop_for_automation(self):
+        calls = []
+        desk.main(["--auto", "formula:widget"], lambda args: calls.append(args) or report(pinned=True))
+        self.assertEqual(len(calls), 1)
+
+    def test_upgrade_failure_stops_without_claiming_success(self):
+        def run(args):
+            if args[0] == "upgrade":
+                raise desk.Stop("failed")
+            return report()
+
+        with self.assertRaisesRegex(desk.Stop, "failed"):
+            desk.main(["--apply", "formula:widget"], run)
+
+    def test_unstable_versions_are_held(self):
+        for installed, target in [("HEAD-abc", "2"), ("1", "HEAD-abc"), ("1", "latest"),
+                                  ("1", "1"), ("1", "2 beta"), ("1", "HEAD")]:
+            data = json.loads(report(version=target))
+            data["formulae"][0]["installed_versions"] = [installed]
+            self.assertIn("review only", desk.main([], lambda _: json.dumps(data)))
+
+    def test_unusual_tap_and_missing_cask_pin_are_held(self):
+        data = json.loads(report("Team/Tap/Widget"))
+        data["casks"] = [dict(name="app", installed_versions=["1"], current_version="2")]
+        self.assertEqual(desk.main([], lambda _: json.dumps(data)).count("review only"), 2)
+
+    def test_duplicate_inventory(self):
+        data = json.loads(report())
+        data["formulae"] *= 2
+        with self.assertRaises(desk.Stop):
+            desk.main([], lambda _: json.dumps(data))
+
+    def test_reject_bad_inputs_before_scanning(self):
+        for mode in ["--apply", "--auto"]:
+            for ids in [["formula:widget"] * 2, ["formula:--all"], ["formula:org/tap/widget"]]:
+                with self.assertRaises(desk.Stop):
+                    desk.main([mode, *ids], lambda _: self.fail("unexpected scan"))
+
+    def test_picker_all_held(self):
+        result = desk.main(["--pick"], lambda _: report(pinned=True), lambda _: self.fail("prompt"))
+        self.assertIn("review only", result)
+
+    def test_picker_invalid_and_duplicate_before_confirmation(self):
+        for answer in ["1 1", "0", "2", "x", "1,,2"]:
+            answers = iter([answer] * 3)
+            with self.assertRaises(desk.Stop):
+                desk.main(["--pick"], lambda _: report(), lambda _: next(answers))
+
+    def test_mixed_picker(self):
+        data = json.loads(report())
+        data["casks"] = [dict(name="app", installed_versions=["1"], current_version="2", pinned=False)]
+        raw = json.dumps(data)
+        for confirm in ["UPDATE", "no"]:
+            calls = []
+            answers = iter(["2, 1", confirm])
+            responses = iter([raw, raw, "", raw, "", '{"formulae":[],"casks":[]}'])
+            desk.main(["--pick"], lambda args: calls.append(args[0]) or next(responses),
+                      lambda _: next(answers))
+            self.assertEqual(calls, ["outdated", "outdated", "upgrade", "outdated", "upgrade", "outdated"]
+                             if confirm == "UPDATE" else ["outdated"])
+
+    def test_mixed_failure_and_progress(self):
+        data = json.loads(report())
+        data["casks"] = [dict(name="app", installed_versions=["1"], current_version="2", pinned=False)]
+        def run(args):
+            if "--cask" in args:
+                raise desk.Stop("failed")
+            return json.dumps(data)
+        with self.assertRaisesRegex(desk.Stop, "cask phase.*Earlier upgrades"):
+            desk.main(["--apply", "formula:widget", "cask:app"], run)
+        self.assertIn("Updating 1 formula", self.output.getvalue())
+        self.assertIn("Updating 1 cask", self.output.getvalue())
+
+    def test_incompatible_modes(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            desk.main(["--pick", "--auto", "formula:app"], lambda _: self.fail("scan"))
+
+    @patch("desk.subprocess.check_output", return_value="/tmp/example")
+    def test_preflight_and_environment(self, getconf):
+        for machine, expected in [("arm64", "/opt/homebrew"), ("x86_64", "/usr/local")]:
+            with patch("desk.sys.platform", "darwin"), patch("desk.os.getuid", return_value=501), \
+                    patch("desk.os.geteuid", return_value=501), patch("desk.os.uname") as uname, \
+                    patch("desk.check_binary") as check, patch("desk.pwd.getpwuid") as account, \
+                    patch.dict(os.environ, {"HOME": "/wrong", "EXTRA": "ignore"}), \
+                    patch("desk.execute", return_value="ok") as execute:
+                uname.return_value.machine = machine
+                account.return_value.pw_dir = "/home/example"
+                account.return_value.pw_name = "example"
+                self.assertEqual(desk.brew(["outdated"]), "ok")
+                command, env, timeout = execute.call_args.args
+                self.assertEqual(command, [expected + "/bin/brew", "outdated"])
+                self.assertEqual(timeout, 120)
+                self.assertEqual(env["HOME"], "/home/example")
+                self.assertEqual(env["TMPDIR"], "/tmp/example")
+                self.assertNotIn("EXTRA", env)
+                execute.side_effect = subprocess.TimeoutExpired("test", 1800)
+                with self.assertRaisesRegex(desk.Stop, "timed out"):
+                    desk.brew(["upgrade"])
+                self.assertEqual(execute.call_args.args[2], 1800)
+                getconf.return_value = "relative"
+                with self.assertRaisesRegex(desk.Stop, "temporary directory"):
+                    desk.brew(["outdated"])
+                getconf.return_value = "/tmp/example"
+                check.side_effect = PermissionError()
+                with self.assertRaises(desk.Stop):
+                    desk.brew(["upgrade"])
+
+    def test_refuse_root_and_non_mac(self):
+        for platform, uid in [("linux", 501), ("darwin", 0)]:
+            with patch("desk.sys.platform", platform), patch("desk.os.geteuid", return_value=uid), \
+                    self.assertRaises(desk.Stop):
+                desk.brew(["outdated"])
+
+    def test_reject_mismatched_accounts(self):
+        with patch("desk.sys.platform", "darwin"), patch("desk.os.getuid", return_value=501), \
+                patch("desk.os.geteuid", return_value=502), self.assertRaises(desk.Stop):
+            desk.brew(["outdated"])
+
+    def test_unsafe_modes(self):
+        for mode, directory in [(0o777, True), (0o775, False), (0o775, True), (0o644, False)]:
+            info = SimpleNamespace(st_uid=501, st_gid=999, st_mode=mode | (0o040000 if directory else 0o100000))
+            with self.assertRaises(desk.Stop):
+                desk.check_mode(info, 501, 80, directory)
+
+    def test_group_cleanup(self):
+        for interruption in [KeyboardInterrupt(), subprocess.TimeoutExpired("test", 1)]:
+            with patch("desk.subprocess.Popen") as spawn, patch("desk.os.killpg") as kill, \
+                    patch("desk.time.sleep"):
+                proc = spawn.return_value
+                proc.pid = 123
+                proc.communicate.side_effect = interruption
+                with self.assertRaises(type(interruption)):
+                    desk.execute(["test", "upgrade"], {}, 1)
+                self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+                self.assertEqual(kill.call_args_list, [call(123, signal.SIGTERM), call(123, signal.SIGKILL)])
+                proc.wait.assert_called_once()
+
+    def test_timeout_stops_real_child_group(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / "state"
+            script = """
+import os, signal, sys, time
+from pathlib import Path
+marker = Path(sys.argv[1])
+if os.fork() == 0:
+    def terminate(*args):
+        marker.write_text("stopped")
+        os._exit(0)
+    signal.signal(signal.SIGTERM, terminate)
+    marker.write_text("ready")
+time.sleep(12)
+"""
+            with self.assertRaises(subprocess.TimeoutExpired):
+                desk.execute([sys.executable, "-I", "-c", script, str(marker)], {}, 3)
+            self.assertEqual(marker.read_text(), "stopped")
+
+    def test_stubborn_descendant_stops_after_leader_exits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / "pid"
+            script = """
+import os, signal, sys, time
+from pathlib import Path
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(12)
+"""
+            with self.assertRaises(subprocess.TimeoutExpired):
+                desk.execute([sys.executable, "-I", "-c", script, str(marker)], {}, 3)
+            pid = int(marker.read_text())
+            for _ in range(20):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+            self.fail("descendant did not exit")
+
+    def test_cleanup_preserves_interrupt_and_restores_handlers(self):
+        before = signal.getsignal(signal.SIGINT)
+
+        def wait(timeout):
+            self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+            raise subprocess.TimeoutExpired("test", timeout)
+
+        with patch("desk.subprocess.Popen") as spawn, patch("desk.time.sleep"), \
+                patch("desk.os.killpg", side_effect=[None, PermissionError()]):
+            proc = spawn.return_value
+            proc.communicate.side_effect = KeyboardInterrupt()
+            proc.wait.side_effect = wait
+            with self.assertRaises(KeyboardInterrupt):
+                desk.execute(["test", "upgrade"], {}, 1)
+            proc.wait.assert_called_once()
+        self.assertEqual(signal.getsignal(signal.SIGINT), before)
+
+    def test_precheck_does_not_warn_about_partial_changes(self):
+        responses = iter([report(), report(version="3")])
+        with self.assertRaisesRegex(desk.Stop, "Selection changed") as error:
+            desk.main(["--apply", "formula:widget"], lambda _: next(responses))
+        self.assertNotIn("partial", str(error.exception))
+
+    def test_picker_retry_and_cancel(self):
+        data = json.loads(report())
+        data["formulae"].append(json.loads(report("fixed", True))["formulae"][0])
+        answers = iter(["2", "1", "no"])
+        calls = []
+        result = desk.main(["--pick"], lambda args: calls.append(args) or json.dumps(data),
+                           lambda _: next(answers))
+        self.assertIn("Cancelled", result)
+        self.assertIn("Checking Homebrew", self.output.getvalue())
+        self.assertIn("Selection includes", self.output.getvalue())
+        self.assertEqual(len(calls), 1)
+
+    def test_binary_paths(self):
+        arm = Path("/opt/homebrew/bin/brew")
+        intel = Path("/usr/local/bin/brew")
+        target = Path("/usr/local/Homebrew/bin/brew")
+        for binary, resolved, link_uid, bad in [
+            (arm, arm, None, None), (intel, target, 501, None), (intel, target, 0, None),
+            (arm, target, None, "target"), (intel, target, 502, "link"),
+            (arm, arm, None, "parent"), (intel, target, 501, "resolved parent"),
+        ]:
+            def metadata(path):
+                if path == resolved:
+                    return SimpleNamespace(st_uid=501, st_gid=80, st_mode=0o100755)
+                if path == intel:
+                    return SimpleNamespace(st_uid=link_uid, st_gid=80, st_mode=0o120777)
+                if bad == "resolved parent" and path == resolved.parent:
+                    return SimpleNamespace(st_uid=501, st_gid=80, st_mode=0o040777)
+                if path == binary.parent:
+                    return SimpleNamespace(st_uid=501, st_gid=80,
+                                           st_mode=0o120777 if bad == "parent" else 0o040775)
+                return SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o040755)
+
+            with self.subTest(binary=binary, resolved=resolved, uid=link_uid, bad=bad), \
+                    patch("desk.grp.getgrnam", return_value=SimpleNamespace(gr_gid=80)), \
+                    patch.object(Path, "resolve", return_value=resolved), patch.object(Path, "lstat", metadata):
+                if bad:
+                    with self.assertRaises(desk.Stop):
+                        desk.check_binary(binary, 501)
+                else:
+                    desk.check_binary(binary, 501)
+
+    def test_binary_rejects_special_files_and_wrong_owners(self):
+        for mode, owner in [(0o104755, 501), (0o102755, 501), (0o100755, 502), (0o120777, 501)]:
+            with self.assertRaises(desk.Stop):
+                desk.check_mode(SimpleNamespace(st_mode=mode, st_uid=owner), 501, 80, False)
+
+    def test_execute_result(self):
+        self.assertEqual(desk.execute(["/bin/echo", "outdated"], {}, 5), "outdated\n")
+        with self.assertRaisesRegex(desk.Stop, "exit 1"):
+            desk.execute(["/usr/bin/false", "upgrade"], {}, 5)
+
+    def test_mixed_change_and_failed_verification(self):
+        data = json.loads(report())
+        data["casks"] = [dict(name="app", installed_versions=["1"], current_version="2", pinned=False)]
+        raw = json.dumps(data)
+        for last, message in [(["cask:app"], "Earlier upgrades"), ([], "verification failed")]:
+            responses = iter([raw, raw, "", report() if last else "{}"])
+            with self.assertRaisesRegex(desk.Stop, message):
+                desk.main(["--apply", "formula:widget", *last], lambda _: next(responses))
+
+    def test_directory_exemptions_do_not_extend_to_executables(self):
+        for mode, uid, gid, directory in [
+            (0o100775, 501, 80, False),
+            (0o100755, 0, 0, False),
+            (0o040755, 502, 80, True),
+        ]:
+            info = SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=gid)
+            with self.subTest(info=info), self.assertRaises(desk.Stop):
+                desk.check_mode(info, 501, 80, directory)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS launcher")
+    def test_launcher_pauses_after_ctrl_c_and_preserves_status(self):
+        with tempfile.TemporaryDirectory() as folder:
+            launcher = Path(folder) / "Update Desk.command"
+            launcher.write_bytes(Path(__file__).with_name(launcher.name).read_bytes())
+            for status in (0, 1):
+                # Signal only this isolated launcher session, with no Homebrew calls.
+                (Path(folder) / "desk.py").write_text(f"""
+import os, signal, sys
+assert os.getpgrp() == os.getppid()
+try:
+    os.killpg(os.getpgrp(), signal.SIGINT)
+except KeyboardInterrupt:
+    sys.exit({status})
+sys.exit(99)
+""")
+                with self.subTest(status=status), contextlib.ExitStack() as stack:
+                    master, slave = pty.openpty()
+                    stack.callback(os.close, master)
+                    stack.callback(os.close, slave)
+                    proc = stack.enter_context(subprocess.Popen(
+                        ["/bin/zsh", "-f", str(launcher)], start_new_session=True,
+                        stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
+                    output = bytearray()
+                    deadline = time.monotonic() + 5
+                    try:
+                        while b"Press Return to close." not in output:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+                                self.fail(f"Closing prompt timed out: {output!r}")
+                            chunk = os.read(proc.stdout.fileno(), 4096)
+                            self.assertTrue(chunk, f"Launcher closed before prompt: {output!r}")
+                            output.extend(chunk)
+                        # A launcher that only prints the prompt must fail this test.
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            proc.wait(timeout=0.2)
+                        os.write(master, b"\n")
+                        proc.communicate(timeout=5)
+                    finally:
+                        if proc.returncode is None:
+                            with contextlib.suppress(ProcessLookupError):
+                                try:
+                                    os.killpg(proc.pid, signal.SIGKILL)
+                                except PermissionError:
+                                    # macOS can return EPERM for a zombie-only group.
+                                    if proc.poll() is None:
+                                        raise
+                    self.assertEqual(proc.returncode, status, output)
+
+    def test_window_review_matches_scan(self):
+        rows = desk.window_request({"action": "scan"}, lambda _: report())
+        self.assertEqual(rows, [dict(key="formula:widget", installed="1.0",
+                                     target="1.2", held=False, reason="")])
+        for selection in [[], rows * 2, [dict(rows[0], target="2")], [dict(rows[0], installed="0")]]:
+            with self.assertRaises(desk.Stop):
+                desk.window_request({"action": "install", "selection": selection}, lambda _: report())
+        calls = []
+        answers = iter([report(), "", report(), "", '{"formulae":[],"casks":[]}'])
+        desk.window_request({"action": "install", "selection": rows},
+                            lambda args: calls.append(args) or next(answers))
+        self.assertEqual(calls[1], ["upgrade", "--dry-run", "--formula", "--", "widget"])
+        self.assertEqual(calls[3], ["upgrade", "--formula", "--", "widget"])
+
+    def test_window_holds_are_enforced(self):
+        rows = desk.window_request({"action": "scan"}, lambda _: report(pinned=True))
+        self.assertIn("pinned", rows[0]["reason"])
+        with self.assertRaises(desk.Stop):
+            desk.window_request({"action": "install", "selection": rows}, lambda _: report(pinned=True))
+
+    def test_window_batch_isolates_pins_failures_and_success(self):
+        names = ["blocked", "broken", "widget", "app"]
+        data = json.loads(report())
+        data["formulae"] = [json.loads(report(n))["formulae"][0] for n in names[:3]]
+        data["casks"] = [json.loads(report("app"))["formulae"][0]]
+        installed = []
+
+        def run(args):
+            if args[0] == "outdated":
+                return json.dumps(data)
+            name = args[-1]
+            if "--dry-run" in args:
+                if name == "blocked":
+                    raise desk.UpgradeFailure("Pinned dependencies: node, deno.")
+                return ""
+            installed.append(name)
+            if name == "broken":
+                raise desk.UpgradeFailure("Download failed.")
+            group = "casks" if name == "app" else "formulae"
+            data[group] = [row for row in data[group] if row["name"] != name]
+            return ""
+
+        rows = desk.window_request({"action": "scan"}, run)
+        result = desk.window_request({"action": "install", "selection": rows}, run)
+        self.assertEqual(installed, ["broken", "widget", "app"])
+        self.assertEqual([r["status"] for r in result], ["Skipped", "Failed", "Updated", "Updated"])
+        self.assertIn("node", result[0]["detail"])
+
+    def test_safe_pin_message(self):
+        raw = "private paths\nError: You must `brew unpin node deno` as installing summarize requires the latest version of pinned dependencies."
+        self.assertEqual(desk.upgrade_reason(raw, 1), "Pinned dependencies: node, deno. Pins left unchanged.")
+        self.assertNotIn("private", desk.upgrade_reason("private paths", 1))
+
+    def test_window_stops_after_timeout(self):
+        data = json.loads(report())
+        data["formulae"].append(json.loads(report("later"))["formulae"][0])
+        rows = desk.window_request({"action": "scan"}, lambda _: json.dumps(data))
+        calls = []
+
+        def run(args):
+            if args[0] == "outdated":
+                return json.dumps(data)
+            calls.append(args[-1])
+            if "--dry-run" not in args:
+                raise desk.Stop("Timed out.")
+
+        result = desk.window_request({"action": "install", "selection": rows}, run)
+        events = [json.loads(line) for line in self.output.getvalue().splitlines() if line.startswith("{")]
+        self.assertEqual([(e["key"], e["stage"]) for e in events], [
+            ("formula:widget", "Checking"), ("formula:widget", "Installing"),
+            ("formula:widget", "Failed"), ("formula:later", "Skipped")])
+        self.assertEqual(calls, ["widget", "widget"])
+        self.assertEqual([row["status"] for row in result], ["Failed", "Skipped"])
+
+    def test_window_rechecks_after_dry_run_and_verifies_outcome(self):
+        rows = desk.window_request({"action": "scan"}, lambda _: report())
+        for responses, expected in [
+            ([report(), "", report(version="3")], "Skipped"),
+            ([report(), "", report(), "", report()], "Unverified"),
+            ([report(), "", report(), "", "{}"], "Unverified"),
+        ]:
+            replies = iter(responses)
+            result = desk.window_request({"action": "install", "selection": rows}, lambda _: next(replies))
+            self.assertEqual(result[0]["status"], expected)
+
+    def test_download_snapshot_filters_files(self):
+        raw = (b"p12\0\nf4\0aw\0tREG\0s700\0i42\0n/a.incomplete\0\n"
+               b"f5\0ar\0tREG\0s200\0i43\0n/b.incomplete\0\n"
+               b"f6\0au\0tREG\0s500\0i44\0n/c.zip\0\n")
+        with patch("subprocess.check_output", return_value=raw) as probe:
+            self.assertEqual(desk.download_sizes(12), {b"42": 700})
+            self.assertIn("-g", probe.call_args.args[0])
+        with patch("subprocess.check_output", side_effect=OSError):
+            self.assertEqual(desk.download_sizes(12), {})
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS lsof")
+    def test_measure_local_download(self):
+        code = """
+import tempfile, time
+with tempfile.NamedTemporaryFile(suffix='.incomplete') as f:
+    for i in range(32):
+        f.write(b'x' * 10000)
+        f.flush()
+        time.sleep(.1)
+"""
+        desk.execute([sys.executable, "-I", "-c", code], {}, 10, "formula:widget")
+        events = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        self.assertTrue(any(e["stage"] == "Downloading" and e.get("rate", 0) > 0 for e in events))
+        self.assertNotIn(".incomplete", self.output.getvalue())
