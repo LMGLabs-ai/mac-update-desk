@@ -5,7 +5,7 @@ mkdir -p build
 out=$(/usr/bin/mktemp -d "$PWD/build/local.XXXXXXXX")
 app="$out/Update Desk.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp desk.py "$app/Contents/Resources/desk.py"
+cp desk.py LICENSE "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

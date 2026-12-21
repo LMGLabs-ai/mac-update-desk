@@ -1,40 +1,72 @@
 # Mac Update Desk
 
-Review Homebrew updates in a native macOS window or in Terminal.
-The default command only asks Homebrew for its report. No background job is installed.
+**Review and update Homebrew apps and developer tools from one native Mac window.**
+Compare installed and available versions, then follow each update through the queue.
+You can also run a report or update an explicit list from Terminal.
 
-## Native app
+**Beta** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
 
-On macOS 13 or later, use a trusted checkout with the Swift compiler,
-Apple’s developer tools, Python 3.9 or newer and Homebrew owned by your login.
-Run `./build-app.sh` from this folder. Each build prints a new local path.
-Open **Update Desk.app** there. The build uses an ad hoc signature for local
-testing. It is not notarized for distribution.
+[Install](#install) · [Try it safely](#first-run) · [Terminal](#terminal-launcher) · [Security](SECURITY.md) · [Development](#development)
 
-1. The app scans when opened. Search by name or select individual updates.
-   **Select All** selects eligible apps and developer tools. With a search,
-   **Select Visible** adds only eligible matches. **Select all apps** applies
-   only to visible, eligible Homebrew casks.
-   Clearing a search keeps previous selections.
-2. Choose **Why?** for held items. They cannot be installed through the app.
-3. Choose **Review updates** to see every selection, including hidden matches.
-   Save your work and close affected apps. **Install updates** starts a real
-   Homebrew upgrade. **Cancel** returns to the list without installing.
-4. The window checks each item with a Homebrew dry run, then rechecks its
-   versions before upgrading it. A blocked item is skipped. Ordinary package
-   failures allow the next item to proceed. Timeouts or lost trust stop the batch.
-5. The queue starts the next item automatically, with tools before apps.
-   The progress bar counts processed items, including failures and skips.
-   Each row shows its stage. Speed estimates include dependency downloads
-   and appear only when partial download files grow between samples.
-   Cached or short downloads may show no speed. Homebrew does not provide
-   a reliable total size here, so rows show stages instead of percentages.
-6. Leave the app open until verification finishes. Open **Last batch** for
-   per-item results while the window remains open. Updated means no longer
-   reported outdated. Unverified means the final check failed or still
-   listed the item. If a selection changes,
-   check again and review the new list. Some installers require interaction
-   or lack checksums and may need to be handled separately.
+## Install
+
+You’ll need [Homebrew](https://brew.sh/) installed under your own account and
+Apple’s Command Line Tools or Xcode with Swift, Git and `/usr/bin/python3`
+(3.9 or newer). Use a native Terminal on Apple silicon. While the repository
+is private, Git needs HTTPS access to it through your GitHub account.
+
+From a trusted checkout, run this in Terminal from the project folder.
+
+```sh
+/usr/bin/python3 -I install.py
+```
+
+The installer builds **Update Desk.app** locally, verifies its ad hoc signature,
+and puts it in **~/Applications**. It doesn’t launch the app, run Homebrew,
+request administrator access, or install a background service. A local build
+isn’t notarized. Leave macOS security protections in place.
+
+**Can’t find the app?** In Finder, press **Shift-Command-G** and enter
+`~/Applications`. If the build failed, check that `xcrun --find swiftc` and
+`/usr/bin/python3 --version` work in Terminal.
+
+**To reinstall**, quit Update Desk and move the existing app aside first.
+**To uninstall**, move Update Desk from your Applications folder to the Trash.
+Removing the app leaves packages managed by Homebrew in place.
+
+## First run
+
+1. Open **Update Desk** from Spotlight or Finder. The first scan lists only
+   Homebrew packages. App Store apps, macOS updates and other software
+   managers are outside its scope.
+2. Search for a package, or choose **Select All** to include every eligible
+   app and developer tool. With a search active, **Select Visible** adds
+   matching items and keeps earlier selections. **Why?** explains locked rows.
+3. Choose **Review updates**. Check the full list, including any selections
+   hidden by search. **Cancel** here to test the interface without installing.
+4. To try a real update, start with one familiar package. Save your work,
+   close affected apps and choose **Install updates**. Homebrew can change
+   dependencies and run installers. Read the [trust boundaries](SECURITY.md)
+   before proceeding.
+
+### What the queue shows
+
+| Stage | What happens |
+| --- | --- |
+| Checking | Each item gets a Homebrew dry run and a fresh version check. Tools run before apps. |
+| Downloading and installing | One item runs at a time. Speed estimates include dependencies. Cached or short downloads may finish between samples. |
+| Awaiting verification | The upgrade command finished. A final scan checks whether the package is still outdated. |
+| Results | **Last batch** shows updated, skipped, failed and unverified items until you close the window. |
+
+The progress bar counts processed items, including skips and failures.
+A blocked package can be skipped while the queue continues. A timeout or a
+failed safety check stops the remaining queue. If a command fails, check for
+partial changes before retrying. Some apps need an interactive installer or
+lack a required checksum.
+
+**Updated** means the package left Homebrew’s outdated report. It doesn’t
+guarantee a particular installed version. Self-updating apps can have older
+Homebrew receipts than the versions on disk.
 
 ## Terminal launcher
 
@@ -82,16 +114,33 @@ with exact IDs you trust from your own report.
 - Homebrew manages dependencies, builds and binary downloads. This tool
   does not cover other apps, the App Store, macOS or other package managers.
 
-A second scan checks the selection before upgrading. Mixed batches recheck casks again before installing them. Formulae run first,
+A second scan checks the selection before upgrading. Mixed batches recheck
+casks again before installing them. Formulae run first,
 then casks. A final scan checks whether the selected IDs disappeared from
 the outdated report. This does not prove a particular version was installed.
 If a step fails, inspect Homebrew before retrying. Changes may be partial.
 
 ## Development
 
-Run `/usr/bin/python3 -I -m unittest discover` and
-`/bin/zsh -n 'Update Desk.command'`. Tests use synthetic package data
-and an injected command runner. A macOS test measures a local temporary
-file with the system lsof utility. Timeout tests start short-lived local Python
-processes. The launcher test runs zsh and Python with a pseudo-terminal to
-check Ctrl-C and Return handling. No package installation is needed for tests.
+From a local checkout, run the tests and build a standalone app.
+
+```sh
+/usr/bin/python3 -I -B -W error -m unittest discover
+/bin/zsh -n 'Update Desk.command'
+/bin/zsh -n build-app.sh
+./build-app.sh
+```
+
+The build prints the path to a new app inside `build/`. The tests use
+synthetic package data, disposable folders, and short-lived local processes
+to exercise download measurement, cancellation, timeouts and installer
+safeguards. They don’t upgrade packages.
+
+For bug reports, include your macOS version, Mac architecture, Homebrew
+version, steps to reproduce and the message shown. Omit personal paths,
+package inventories, tokens and raw logs. Follow [SECURITY.md](SECURITY.md)
+for sensitive reports.
+
+## License
+
+[MIT](LICENSE) · Copyright © 2026 LMGLabs.ai

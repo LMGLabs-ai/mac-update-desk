@@ -40,6 +40,19 @@ Report security concerns privately through the hosting platform's private
 reporting channel when available. Do not post credentials, local inventories,
 machine paths or sensitive logs in public issues.
 
+## Installation and updates
+
+Review the pinned source revision linked in the README before running it.
+The installer builds from that checkout with Apple’s tools and stages a
+copy in a private temporary folder under your Applications directory.
+It verifies the copied app’s ad hoc signature before moving it into place.
+This checks bundle integrity only. It does not authenticate a publisher or
+provide Apple notarization. The installer leaves existing copies in place
+and does not add any login items or automatic self-updates.
+
+If a GitHub link is unavailable, check that you have access to the repository.
+Never paste credentials into an install command, a bug report, or a chat.
+
 ## Native window
 
 The local app bundles the Python updater and sends selections through a
