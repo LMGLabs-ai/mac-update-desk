@@ -42,6 +42,18 @@ The installer builds **Update Desk.app** locally in **~/Applications**.
 The build is ad hoc signed and has no Apple notarization. Keep macOS
 protections enabled. Read the [security notes](SECURITY.md) before installing.
 
+Review the [pinned source](https://github.com/LMGLabs-ai/mac-update-desk/tree/b9465dbb4f08f4761002f42b1a573708ebdb2b0a)
+before pasting this **one line** into Terminal (zsh or bash). It checks out that revision
+in a temporary folder, runs its installer and removes the checkout on exit.
+It clears custom SDK and toolchain settings inside the command so Apple’s
+Git and Python launchers can find the default developer tools.
+The pinned README contains local instructions only. The app and installer
+are identical in both revisions.
+
+```sh
+(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach b9465dbb4f08f4761002f42b1a573708ebdb2b0a && /usr/bin/python3 -I "$d/install.py")
+```
+
 To install from a local checkout, review [the installer](install.py),
 [build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift),
 [Homebrew helper](desk.py) and [app updater](self_update.py). From the root of this checkout, run
