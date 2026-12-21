@@ -4,7 +4,7 @@
 Compare installed and available versions, then follow each update through the queue.
 You can also run a report or update an explicit list from Terminal.
 
-**Beta 0.2.2 (build 4)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
+**Beta 0.2.3 (build 5)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
 
 [Install](#install) · [Try it safely](#first-run) · [Terminal](#terminal-launcher) · [Security](SECURITY.md) · [Development](#development)
 
@@ -17,8 +17,10 @@ If you see a Rosetta warning, quit Terminal, clear **Open using Rosetta**
 in Finder’s Get Info window for Terminal if available, then reopen it.
 
 Use Homebrew 5.1.14 or newer for app updates. If the outdated report omits
-an app’s pin status, Update Desk checks Homebrew’s pinned app list. If it
-can’t establish eligibility, it keeps the app locked or stops the check.
+an app’s pin status, Update Desk checks Homebrew’s pinned app list.
+It treats matching short names as pinned even when the tap or capitalization
+differs. If it can’t establish eligibility, it keeps the app locked or stops
+the check.
 For older Homebrew releases, run `brew update` and check again.
 
 **If GitHub asks you to sign in**, use an account with repository access.
@@ -27,18 +29,6 @@ for GitHub CLI or Git Credential Manager. With GitHub CLI, run `gh auth login`,
 choose HTTPS and allow Git to use your sign-in. Keep passwords and tokens
 out of the install command. If you prefer, download the reviewed source ZIP
 while signed in, extract it and use the local instructions below.
-
-Review the [pinned source](https://github.com/LMGLabs-ai/mac-update-desk/tree/274b60d1013c19c94ffb0d6df9eb23ab52422f33)
-before pasting this **one line** into Terminal. It checks out that revision
-in a temporary folder, runs its installer and removes the checkout on exit.
-It clears custom SDK and toolchain settings inside the command so Apple’s
-Git and Python launchers can find the default developer tools.
-The pinned README contains local instructions only. The app and installer
-are identical in both revisions.
-
-```sh
-(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach 274b60d1013c19c94ffb0d6df9eb23ab52422f33 && /usr/bin/python3 -I "$d/install.py")
-```
 
 To install from a local checkout, review [the installer](install.py),
 [build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift)
@@ -95,6 +85,9 @@ Removing the app leaves packages managed by Homebrew in place.
    before proceeding.
 
 ### What the queue shows
+
+If a selected version changes before the queue starts, Update Desk shows
+**No updates started**. Choose **Check again** and review the new versions.
 
 | Stage | What happens |
 | --- | --- |

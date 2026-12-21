@@ -610,6 +610,30 @@ with tempfile.NamedTemporaryFile(suffix='.incomplete') as f:
         with self.assertRaises(desk.Stop):
             desk.window_request(dict(action="scan", includeSelfUpdating="false"), run)
 
+    def test_mixed_queue_limits_greedy_to_casks_and_full_scans(self):
+        data = json.loads(report())
+        data["casks"] = [dict(name="editor", installed_versions=["1"], current_version="2", pinned=False)]
+        calls = []
+
+        def run(args):
+            calls.append(args)
+            if args[0] == "outdated":
+                if "--formula" in args:
+                    return report()
+                if "--cask" in args:
+                    return json.dumps(dict(formulae=[], casks=data["casks"]))
+                return json.dumps(data)
+            if "--dry-run" not in args:
+                data["formulae" if "--formula" in args else "casks"] = []
+
+        rows = desk.window_request(dict(action="scan", includeSelfUpdating=True), run)
+        batch = desk.window_request(dict(action="install", includeSelfUpdating=True, selection=rows), run)
+        self.assertEqual([result["status"] for result in batch["results"]], ["Updated", "Updated"])
+        self.assertIn(["outdated", "--json=v2", "--formula", "--", "widget"], calls)
+        self.assertIn(["outdated", "--json=v2", "--greedy", "--cask", "--", "editor"], calls)
+        for args in calls:
+            self.assertEqual("--greedy" in args, "--formula" not in args, args)
+
     def test_common_cask_errors_are_actionable(self):
         self.assertIn("checksum", desk.upgrade_reason("Cask 'test' does not have a sha256 checksum defined.", 1))
         self.assertIn("interactive", desk.upgrade_reason("sudo: a terminal is required", 1))
@@ -838,6 +862,30 @@ sys.exit(int(sys.argv[2]))
         legacy = desk.scan(lambda args: "Homebrew 4.6.0" if args == ["--version"] else json.dumps(data))
         self.assertTrue(legacy["cask:app"].held)
         self.assertIn("brew update", legacy["cask:app"].reason)
+
+    def test_qualified_and_mixed_case_pins_keep_short_names_locked(self):
+        data = json.loads(report())
+        data["casks"] = [dict(name=name, installed_versions=["1"], current_version="2")
+                         for name in ("editor", "viewer", "free", "Org/Tap/Other")]
+
+        def run(args):
+            if args[0] == "outdated":
+                return json.dumps(data)
+            if args == ["--version"]:
+                return "Homebrew 7.0.21"
+            self.assertEqual(args, ["list", "--cask", "--pinned"])
+            return pins
+
+        pins = "Org/Tap/Editor\nViewEr\n"
+        rows = desk.scan(run)
+        self.assertTrue(rows["cask:editor"].held)
+        self.assertTrue(rows["cask:viewer"].held)
+        self.assertTrue(rows["cask:Org/Tap/Other"].held)
+        self.assertFalse(rows["cask:free"].held)
+        self.assertFalse(rows["formula:widget"].held)
+        for pins in ("Org/Bad", "--invalid", "Org/Tap/Bad Name", "org//oops"):
+            with self.subTest(pins=pins), self.assertRaisesRegex(desk.Stop, "pinned apps"):
+                desk.scan(run)
 
     def test_scan_interruption_never_warns_about_installers(self):
         def cancel(args):

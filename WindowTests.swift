@@ -15,6 +15,9 @@ struct WindowTests {
         request = json.load(sys.stdin)
         if request['action'] == 'install':
             pathlib.Path(__file__).with_suffix(".refresh").touch()
+            if request['selection'][0]['key'] == 'formula:stale':
+                print(json.dumps({'error': 'The selection changed. Check again and review the new versions.'}))
+                sys.exit(1)
             if len(request['selection']) > 1:
                 for item, stage in zip(request['selection'], ['Pending', 'Failed', 'Installing']):
                     detail = 'Download failed.' if stage == 'Failed' else ''
@@ -28,13 +31,15 @@ struct WindowTests {
                 sys.exit(1)
             item, = request['selection']
             assert set(item) == {'key', 'installed', 'target', 'held', 'reason'}
-            print(json.dumps(dict(key=item['key'], stage='Pending')), flush=True)
-            print('Checking results…', flush=True)
-            print(json.dumps(dict(key=item['key'], stage='Updated', detail='Done')), flush=True)
             if request['includeSelfUpdating']:
-                result = dict(key=item['key'], status='Failed', detail='Timed out.')
-                print(json.dumps(dict(results=[result], inventory=None, error='Timed out.')), flush=True)
+                message = 'Homebrew upgrade timed out. Check active installers before retrying.'
+                print(json.dumps(dict(key=item['key'], stage='Failed', detail=message)), flush=True)
+                result = dict(key=item['key'], status='Failed', detail=message)
+                print(json.dumps(dict(results=[result], inventory=None, error=message)), flush=True)
             else:
+                print(json.dumps(dict(key=item['key'], stage='Pending')), flush=True)
+                print('Checking results…', flush=True)
+                print(json.dumps(dict(key=item['key'], stage='Updated', detail='Done')), flush=True)
                 result = dict(key=item['key'], status='Updated', detail='Done')
                 print(json.dumps(dict(results=[result], inventory=[], error=None)), flush=True)
             print('warning after JSON', file=sys.stderr)
@@ -52,6 +57,14 @@ struct WindowTests {
         await desk.run()
         precondition(desk.rows.count == 1 && desk.rows[0].name == "iTerm" && desk.error.isEmpty)
         let item = desk.rows[0]
+        let stale = Desk(script: script)
+        let changed = Package(key: "formula:stale", installed: "1", target: "2", reason: "", held: false)
+        stale.rows = [changed]
+        stale.checked = Date()
+        await stale.run([changed])
+        precondition(stale.error == "The selection changed. Check again and review the new versions.")
+        precondition(stale.rows.isEmpty && stale.checked == nil && stale.stopTitle == "No updates started")
+        precondition(stale.outcomes.isEmpty && !stale.showingResults)
         var messages = [String]()
         let observer = desk.$activity.sink { messages.append($0) }
         await desk.run([item])
@@ -61,7 +74,8 @@ struct WindowTests {
         let timeout = Desk(script: script)
         timeout.includeSelfUpdating = true
         await timeout.run([item])
-        precondition(timeout.error.contains("Timed out.") && timeout.checked == nil)
+        precondition(timeout.error == "Homebrew upgrade timed out. Check active installers before retrying.")
+        precondition(timeout.checked == nil)
         precondition(timeout.showingResults && timeout.outcomes.first?.status == "Failed")
         precondition(desk.showingResults && desk.summary == "1 updated" && !desk.error.contains("partial"))
         precondition(!desk.busy && !Lifecycle.busy && desk.running == nil)

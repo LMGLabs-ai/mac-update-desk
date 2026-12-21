@@ -32,6 +32,12 @@ class Update(NamedTuple):
 
 
 TOKEN = r"[a-z0-9][a-z0-9+_.@-]*"
+REPORT_NAME = re.compile(rf"(?:{TOKEN}/{TOKEN}/)?{TOKEN}", re.ASCII | re.I)
+
+
+def cask_token(name):
+    # A pin may be tap-qualified even when the outdated report uses the short name.
+    return name.rsplit("/", 1)[-1].lower()
 
 
 def cask_pins(run):
@@ -40,13 +46,15 @@ def cask_pins(run):
     if not version or tuple(map(int, version.groups())) < (5, 1, 14):
         return None
     pins = run(["list", "--cask", "--pinned"]).splitlines()
-    if any(not re.fullmatch(TOKEN, name) for name in pins):
+    if any(not REPORT_NAME.fullmatch(name) for name in pins):
         raise Stop("Could not verify pinned apps. Check Homebrew before retrying.")
-    return set(pins)
+    return {cask_token(name) for name in pins}
 
 
 def scan(run, *, greedy=True, only=None):
-    args = ["outdated", "--json=v2"] + (["--greedy"] if greedy else [])
+    args = ["outdated", "--json=v2"]
+    if greedy and (not only or only.startswith("cask:")):
+        args.append("--greedy")
     if only:
         kind, name = only.split(":", 1)
         if kind not in ("formula", "cask") or not re.fullmatch(TOKEN, name):
@@ -64,11 +72,11 @@ def scan(run, *, greedy=True, only=None):
                 raise ValueError
             for row in data[group]:
                 name = row["name"]
-                pinned = row["pinned"] if kind == "formula" or "pinned" in row else (
-                    missing_pins is None or name in missing_pins)
-                versions, target = row["installed_versions"], row["current_version"]
-                if not re.fullmatch(rf"(?:{TOKEN}/{TOKEN}/)?{TOKEN}", name, re.ASCII | re.I):
+                if not REPORT_NAME.fullmatch(name):
                     raise ValueError
+                pinned = row["pinned"] if kind == "formula" or "pinned" in row else (
+                    missing_pins is None or cask_token(name) in missing_pins)
+                versions, target = row["installed_versions"], row["current_version"]
                 if not isinstance(versions, list) or not versions or type(pinned) is not bool:
                     raise ValueError
                 if any(not isinstance(v, str) or not v or re.search(r"[\x00-\x1f\x7f]", v)

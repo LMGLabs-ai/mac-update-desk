@@ -196,6 +196,7 @@ final class Desk: ObservableObject {
         selected.removeAll()
         if let approved {
             queue = approved
+            showingResults = false
             outcomes = []
             activity = "Checking selected versions…"
             do {
@@ -211,8 +212,13 @@ final class Desk: ObservableObject {
                     rows = []
                     checked = nil
                     stopTitle = "Queue stopped"
-                    error = (batch.error ?? "Verification stopped.") + " Check active installers before scanning again."
+                    error = batch.error ?? "Verification stopped. Check active installers before scanning again."
                 }
+            } catch let rejection as HelperError {
+                rows = []
+                checked = nil
+                stopTitle = "No updates started"
+                error = rejection.error
             } catch {
                 if !stopping {
                     self.error = (error as? Failure)?.message ?? "Couldn’t confirm the update results."
@@ -238,7 +244,7 @@ final class Desk: ObservableObject {
         }
     }
 
-    struct HelperError: Decodable { let error: String }
+    struct HelperError: Decodable, Error { let error: String }
     struct Failure: Error { let message: String }
 
     private func invoke(_ request: Request) async throws -> String {
@@ -297,6 +303,11 @@ final class Desk: ObservableObject {
         if stopping { throw CancellationError() }
         guard process.terminationStatus == 0 else {
             let failure = try? JSONDecoder().decode(HelperError.self, from: Data(last.utf8))
+            // Only a clean rejection before the first queue event rules out partial work.
+            if request.action == "install", events.isEmpty, readFailure == nil,
+               process.terminationReason == .exit, process.terminationStatus == 1, let failure {
+                throw failure
+            }
             throw Failure(message: failure?.error ??
                 "Couldn’t complete this request. Check Homebrew and Apple’s Command Line Tools before retrying.")
         }
