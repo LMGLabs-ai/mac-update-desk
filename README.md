@@ -1,31 +1,56 @@
-# Mac Update Desk
+# Mac Update Desk — Homebrew GUI for macOS
 
-**Review and update Homebrew apps and developer tools from one native Mac window.**
-Compare installed and available versions, then follow each update through the queue.
-You can also run a report or update an explicit list from Terminal.
+Find outdated Homebrew apps and developer tools, compare versions, and
+choose what to upgrade. Mac Update Desk is a native SwiftUI app with a
+command-line interface for reports and repeatable updates.
 
-**Beta 0.3.3 (build 11)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
+**Beta 0.3.3 (build 11)** · macOS 13+ · [MIT license](LICENSE)
 
-[Install](#install) · [Update Desk updates](#updating-update-desk) · [Try it safely](#first-run) · [Terminal](#terminal-launcher) · [Security](SECURITY.md) · [Development](#development)
+[Install](#install) · [First run](#first-run) · [Pinned dependencies](#resolve-dependencies) · [Update queue](#what-the-queue-shows) · [Terminal](#terminal-launcher) · [Security](SECURITY.md)
 
-## Trying the beta
+<p align="center">
+  <img src="docs/images/overview.png" width="680" alt="Mac Update Desk showing installed and available versions for Homebrew apps and tools, with a pinned package listed separately">
+</p>
 
-Start with a scan and **Review updates**. You can cancel before installing
-anything. To try an upgrade, choose one noncritical tool first. Homebrew
-can also change dependencies, and Update Desk cannot roll back those changes.
+*The screenshots use sample packages and versions.*
 
-This beta adds a dependency review for tools blocked by locked packages,
-download progress for shared dependencies and a refreshed Mac window.
-Please [report bugs](https://github.com/LMGLabs-ai/mac-update-desk/issues/new)
-with the app version, macOS version, Mac chip and steps to reproduce.
-Leave out package lists, private paths and logs. Use [private reporting](SECURITY.md#reporting-security-concerns)
-for security concerns.
+## What can I update?
+
+- **Apps and tools managed by Homebrew.** Search casks and formulae, select
+  one or several, and review the list before installing. Mac App Store
+  purchases, macOS updates and other package managers are outside its scope.
+- **Tools with pinned dependencies.** See what a tool needs, which other
+  packages use it, and whether to update, re-lock or skip it.
+- **Update Desk itself.** [Check for signed releases](#updating-update-desk)
+  separately from Homebrew upgrades.
+
+Prefer Terminal? [Print a report](#terminal-launcher) without installing
+anything or [automate updates for named formulae](#batch-and-automatic-updates).
+The app installs no background scheduler.
 
 ## Install
 
-You’ll need [Homebrew](https://brew.sh/) installed under your own account and
-Apple’s Command Line Tools or Xcode with Swift, Git and `/usr/bin/python3`
-(3.9 or newer). On Apple silicon, open Terminal in native mode.
+You’ll need macOS 13 or later, [Homebrew](https://brew.sh/) installed under
+your own account, and Apple’s Command Line Tools or Xcode with Swift, Git
+and `/usr/bin/python3` (3.9 or newer). Use native Terminal on Apple silicon.
+Use Homebrew 5.1.14 or newer for cask updates.
+
+The installer builds **Update Desk.app** locally in **~/Applications**.
+The build is ad hoc signed and has no Apple notarization. Keep macOS
+protections enabled. Read the [security notes](SECURITY.md) before installing.
+
+To install from a local checkout, review [the installer](install.py),
+[build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift),
+[Homebrew helper](desk.py) and [app updater](self_update.py). From the root of this checkout, run
+`/usr/bin/python3 -I install.py`.
+
+Open **Update Desk** from Spotlight or Finder. The installer doesn’t launch
+the app, run Homebrew or request administrator access. On a shared Mac, use
+the account that owns Homebrew.
+
+<details>
+<summary>Compatibility, GitHub sign-in and troubleshooting</summary>
+
 If you see a Rosetta warning, quit Terminal, clear **Open using Rosetta**
 in Finder’s Get Info window for Terminal if available, then reopen it.
 
@@ -39,8 +64,8 @@ toolchain and macOS 26 SDK and run on macOS 26 or later. Older systems
 use standard materials. Reduce Transparency or Increase Contrast switches
 the bar to an opaque background.
 
-Use Homebrew 5.1.14 or newer for app updates. If the outdated report omits
-an app’s pin status, Update Desk checks Homebrew’s pinned app list.
+If the outdated report omits an app’s pin status, Update Desk checks
+Homebrew’s pinned app list.
 It treats matching short names as pinned even when the tap or capitalization
 differs. If it can’t establish eligibility, it keeps the app locked or stops
 the check.
@@ -51,33 +76,7 @@ Follow [GitHub’s HTTPS sign-in instructions](https://docs.github.com/en/get-st
 for GitHub CLI or Git Credential Manager. With GitHub CLI, run `gh auth login`,
 choose HTTPS and allow Git to use your sign-in. Keep passwords and tokens
 out of the install command. If you prefer, download the reviewed source ZIP
-while signed in, extract it and use the local instructions below.
-
-Review the [pinned source](https://github.com/LMGLabs-ai/mac-update-desk/tree/090522953b647b5ad48327174c713cff273cb5fd)
-before pasting this **one line** into Terminal (zsh or bash). It checks out that revision
-in a temporary folder, runs its installer and removes the checkout on exit.
-It clears custom SDK and toolchain settings inside the command so Apple’s
-Git and Python launchers can find the default developer tools.
-The pinned README contains local instructions only. The app and installer
-are identical in both revisions.
-
-```sh
-(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach 090522953b647b5ad48327174c713cff273cb5fd && /usr/bin/python3 -I "$d/install.py")
-```
-
-To install from a local checkout, review [the installer](install.py),
-[build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift),
-[Homebrew helper](desk.py) and [app updater](self_update.py). From the root of this checkout, run
-`/usr/bin/python3 -I install.py`.
-
-Before creating an Applications folder, the installer checks the developer
-tools and applies the same Homebrew ownership and permissions rules as the
-app. On a shared Mac, use the account that owns Homebrew.
-
-The installer builds **Update Desk.app** locally, verifies its ad hoc signature,
-and puts it in **~/Applications**. It doesn’t launch the app, run Homebrew,
-request administrator access, or install a background service. A local build
-isn’t notarized. Leave macOS security protections in place.
+while signed in, extract it and use the local instructions above.
 
 **Can’t find the app?** In Finder, press **Shift-Command-G** and enter
 `~/Applications`. If the build failed, check that `xcrun --find swiftc` and
@@ -96,6 +95,8 @@ folder.
 **To reinstall**, quit Update Desk and move the existing app aside first.
 **To uninstall**, move `~/Applications/Update Desk.app` to the Trash.
 Removing the app leaves packages managed by Homebrew in place.
+
+</details>
 
 ## Updating Update Desk
 
@@ -126,6 +127,10 @@ to the Trash once you are satisfied with the new version.
 
 ## First run
 
+To try the beta safely, open **Review updates** and cancel before installing.
+For a real upgrade, start with a noncritical tool. Homebrew may also change
+related packages. Update Desk cannot roll back package upgrades.
+
 1. Open **Update Desk** from Spotlight or Finder. The first scan lists only
    Homebrew packages. App Store apps, macOS updates and other software
    managers are outside its scope. **Check Again** uses local metadata.
@@ -144,11 +149,9 @@ to the Trash once you are satisfied with the new version.
 3. Choose **Review updates**. **Cancel review** stops the dependency check.
    Once the list appears, check all selections, including any hidden by
    search. Choose **Cancel** to leave without installing.
-4. To try a real update, start with one familiar package. Save your work,
-   close affected apps and choose **Install updates** or review the dependency
-   options below. Homebrew can change
-   dependencies and run installers. Read the [trust boundaries](SECURITY.md)
-   before proceeding.
+4. Save your work and close affected apps. Choose **Install updates** or
+   review the dependency options below. Homebrew can run installers. Read
+   the [trust boundaries](SECURITY.md) before proceeding.
 
 ### Resolve dependencies
 
@@ -157,6 +160,10 @@ needs a newer version of a locked dependency, the sheet shows the installed
 and available versions, the tools requesting the change and other installed
 packages Homebrew says use it. Projects and services outside Homebrew may
 also depend on these versions. If you're unsure why a tool is locked, skip it.
+
+<p align="center">
+  <img src="docs/images/review.png" width="530" alt="Review sheet showing two tools that need a newer version of a pinned dependency, with choices to re-lock, leave unlocked or skip">
+</p>
 
 - **Update & Re-lock** updates the listed dependencies once, verifies their
   active versions, locks them at the new versions and retries your selection.
@@ -182,6 +189,10 @@ unlock dependencies.
 If a selected version changes before the queue starts, Update Desk shows
 **No updates started**. Choose **Check Again** and review the new versions.
 
+<p align="center">
+  <img src="docs/images/queue.png" width="626" alt="Dark mode queue with one tool awaiting verification, another downloading at an estimated 8.4 MB per second and two apps waiting">
+</p>
+
 | Stage | What happens |
 | --- | --- |
 | Resolving dependencies | The queue shows the dependency name, stage and estimated download speed when available. Selected items stay queued until their own checks begin. |
@@ -205,8 +216,8 @@ Homebrew can update a selected tool while updating its locked dependencies.
 Update Desk checks the linked version and confirms the tool is no longer
 outdated. For a keg-only tool that Homebrew leaves unlinked, the exact
 requested version must be installed and the final scan must agree.
-This exception never authorizes unlocking a dependency. Other packages that disappear
-from the outdated list before their turn are marked **Skipped**.
+This exception never authorizes unlocking a dependency. Other packages
+that disappear from the outdated list before their turn are marked **Skipped**.
 A blocked package can also be skipped while the queue continues. A timeout or a
 failed safety check stops the remaining queue. If a command fails, check for
 partial changes before retrying. Some apps need an interactive installer or
@@ -248,7 +259,7 @@ Terminal on Apple silicon. Read [the trust boundaries](SECURITY.md) before runni
    Type **UPDATE** to proceed. Leave Terminal open until the result appears.
 
 From a reviewed local checkout, run the interactive picker in Terminal with
-`/usr/bin/python3 -I desk.py --pick`. For a report without a prompt, run from this directory:
+`/usr/bin/python3 -I desk.py --pick`. For a report without a prompt, run the following command from that directory.
 
 ```sh
 /usr/bin/python3 -I desk.py
@@ -288,6 +299,13 @@ then casks. A final scan checks whether the selected IDs disappeared from
 the outdated report. This does not prove a particular version was installed.
 If a step fails, inspect Homebrew before retrying. Changes may be partial.
 
+## Beta feedback
+
+[Report a bug](https://github.com/LMGLabs-ai/mac-update-desk/issues/new) with
+your Update Desk version, macOS version, Mac chip, steps and the message you
+saw. Omit account details, paths, package inventories and raw logs. For
+security concerns, use the [private reporting instructions](SECURITY.md#reporting-security-concerns).
+
 ## Development
 
 From a local checkout, run the tests and build a standalone app.
@@ -305,12 +323,6 @@ synthetic package data, disposable folders, and short-lived local processes
 to exercise download measurement, cancellation, timeouts and installer
 safeguards. The Swift test runs the window controller with a simulated
 updater. The tests don’t open the app or upgrade packages.
-
-Report non-sensitive bugs in [GitHub Issues](https://github.com/LMGLabs-ai/mac-update-desk/issues/new).
-Include your macOS version, Mac architecture, Homebrew
-version, steps to reproduce and the message shown. Omit personal paths,
-package inventories, tokens and raw logs. Follow [SECURITY.md](SECURITY.md)
-for sensitive reports.
 
 ### Preparing a release
 
