@@ -53,6 +53,18 @@ choose HTTPS and allow Git to use your sign-in. Keep passwords and tokens
 out of the install command. If you prefer, download the reviewed source ZIP
 while signed in, extract it and use the local instructions below.
 
+Review the [pinned source](https://github.com/LMGLabs-ai/mac-update-desk/tree/090522953b647b5ad48327174c713cff273cb5fd)
+before pasting this **one line** into Terminal (zsh or bash). It checks out that revision
+in a temporary folder, runs its installer and removes the checkout on exit.
+It clears custom SDK and toolchain settings inside the command so Apple’s
+Git and Python launchers can find the default developer tools.
+The pinned README contains local instructions only. The app and installer
+are identical in both revisions.
+
+```sh
+(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach 090522953b647b5ad48327174c713cff273cb5fd && /usr/bin/python3 -I "$d/install.py")
+```
+
 To install from a local checkout, review [the installer](install.py),
 [build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift),
 [Homebrew helper](desk.py) and [app updater](self_update.py). From the root of this checkout, run
