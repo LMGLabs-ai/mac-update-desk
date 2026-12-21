@@ -15,7 +15,17 @@ Apple’s Command Line Tools or Xcode with Swift, Git and `/usr/bin/python3`
 (3.9 or newer). Use a native Terminal on Apple silicon. If GitHub requires
 sign-in, use an account with HTTPS access to this repository.
 
-To install this exact source revision, review [the installer](install.py),
+Review the [pinned beta source](https://github.com/LMGLabs-ai/mac-update-desk/tree/31533d8fb0d573e3b1d668c92c3cd443d4fb2e4d)
+before pasting this **one line** into Terminal. It checks out that revision
+in a temporary folder, runs its installer and removes the checkout on exit.
+The pinned README contains local instructions only. The app and installer
+are identical in both revisions.
+
+```sh
+(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach 31533d8fb0d573e3b1d668c92c3cd443d4fb2e4d && /usr/bin/python3 -I "$d/install.py")
+```
+
+To install from a local checkout, review [the installer](install.py),
 [build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift)
 and [updater](desk.py). From the root of this checkout, run
 `/usr/bin/python3 -I install.py`.
