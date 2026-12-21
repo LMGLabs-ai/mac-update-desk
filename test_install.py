@@ -145,6 +145,23 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse((self.home / "build").exists())
         self.assertEqual(list(self.apps.iterdir()), [])
 
+    def test_timeout_cleanup_survives_interrupt_and_restores_handlers(self):
+        before = {sig: signal.getsignal(sig) for sig in install.INTERRUPTS}
+
+        def check_grace_period(_):
+            for sig in install.INTERRUPTS:
+                self.assertEqual(signal.getsignal(sig), signal.SIG_IGN)
+            signal.raise_signal(signal.SIGINT)
+
+        with patch("install.subprocess.Popen") as spawn, patch("install.os.killpg") as kill, \
+                patch("install.time.sleep", side_effect=check_grace_period):
+            proc = spawn.return_value.__enter__.return_value
+            proc.communicate.side_effect = subprocess.TimeoutExpired("fixture", 600)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                install.build(self.home, str(self.home), {})
+            self.assertEqual([c.args[1] for c in kill.call_args_list], [signal.SIGTERM, signal.SIGKILL])
+        self.assertEqual({sig: signal.getsignal(sig) for sig in install.INTERRUPTS}, before)
+
     def test_interrupted_build_cleans_up(self):
         # Stub prerequisite checks and the build, keeping the real signal handlers.
         script = TEST_ACCOUNT + """

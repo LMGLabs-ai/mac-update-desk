@@ -324,6 +324,31 @@ time.sleep(12)
             desk.main(["--apply", "formula:widget"], lambda _: next(responses))
         self.assertNotIn("partial", str(error.exception))
 
+    def test_interruption_before_first_upgrade_is_distinct_from_active_upgrade(self):
+        for mode in ("--pick", "--apply", "--auto"):
+            with self.subTest(mode=mode):
+                args = [mode] if mode == "--pick" else [mode, "formula:widget"]
+                answers = iter(["1", "UPDATE"])
+                calls = []
+
+                def interrupt_recheck(command):
+                    calls.append(command[0])
+                    if len(calls) == 1:
+                        return report()
+                    raise KeyboardInterrupt
+
+                with self.assertRaisesRegex(desk.Stop, "before any upgrades started"):
+                    desk.main(args, interrupt_recheck, lambda _: next(answers))
+                self.assertEqual(calls, ["outdated", "outdated"])
+
+        def interrupt_install(command):
+            if command[0] == "upgrade":
+                raise KeyboardInterrupt
+            return report()
+
+        with self.assertRaises(KeyboardInterrupt):
+            desk.main(["--apply", "formula:widget"], interrupt_install)
+
     def test_picker_retry_and_cancel(self):
         data = json.loads(report())
         data["formulae"].append(json.loads(report("fixed", True))["formulae"][0])
@@ -418,6 +443,9 @@ time.sleep(12)
                 (Path(folder) / "desk.py").write_text(f"""
 import os, signal, sys
 assert os.getpgrp() == os.getppid()
+# Apple's launcher may set its own SDK paths.
+for key in ("SDKROOT", "DEVELOPER_DIR", "TOOLCHAINS", "SWIFT_EXEC"):
+    assert os.environ.get(key) not in ("/invalid", "invalid")
 try:
     os.killpg(os.getpgrp(), signal.SIGINT)
 except KeyboardInterrupt:
@@ -430,6 +458,8 @@ sys.exit(99)
                     stack.callback(os.close, slave)
                     proc = stack.enter_context(subprocess.Popen(
                         ["/bin/zsh", "-f", str(launcher)], start_new_session=True,
+                        env=dict(os.environ, SDKROOT="/invalid", DEVELOPER_DIR="/invalid",
+                                 TOOLCHAINS="invalid", SWIFT_EXEC="/invalid"),
                         stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
                     output = bytearray()
                     deadline = time.monotonic() + 5

@@ -4,7 +4,7 @@
 Compare installed and available versions, then follow each update through the queue.
 You can also run a report or update an explicit list from Terminal.
 
-**Beta 0.2.3 (build 5)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
+**Beta 0.2.4 (build 6)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
 
 [Install](#install) · [Try it safely](#first-run) · [Terminal](#terminal-launcher) · [Security](SECURITY.md) · [Development](#development)
 
@@ -15,6 +15,8 @@ Apple’s Command Line Tools or Xcode with Swift, Git and `/usr/bin/python3`
 (3.9 or newer). On Apple silicon, open Terminal in native mode.
 If you see a Rosetta warning, quit Terminal, clear **Open using Rosetta**
 in Finder’s Get Info window for Terminal if available, then reopen it.
+
+This beta has been tested on Apple silicon. Intel support is unverified.
 
 Use Homebrew 5.1.14 or newer for app updates. If the outdated report omits
 an app’s pin status, Update Desk checks Homebrew’s pinned app list.
@@ -29,18 +31,6 @@ for GitHub CLI or Git Credential Manager. With GitHub CLI, run `gh auth login`,
 choose HTTPS and allow Git to use your sign-in. Keep passwords and tokens
 out of the install command. If you prefer, download the reviewed source ZIP
 while signed in, extract it and use the local instructions below.
-
-Review the [pinned source](https://github.com/LMGLabs-ai/mac-update-desk/tree/851f066f2fac4932769ddbfeef56f1893ae4198c)
-before pasting this **one line** into Terminal. It checks out that revision
-in a temporary folder, runs its installer and removes the checkout on exit.
-It clears custom SDK and toolchain settings inside the command so Apple’s
-Git and Python launchers can find the default developer tools.
-The pinned README contains local instructions only. The app and installer
-are identical in both revisions.
-
-```sh
-(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach 851f066f2fac4932769ddbfeef56f1893ae4198c && /usr/bin/python3 -I "$d/install.py")
-```
 
 To install from a local checkout, review [the installer](install.py),
 [build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift)
@@ -229,6 +219,8 @@ for sensitive reports.
 ### Preparing a release
 
 Update the version and build number in `build-app.sh` and this README.
+Remove the previous pinned-source link and one-line command. Keep the
+same version, build number and beta label in both revisions.
 Commit the tested source with local installation steps only. In a second
 commit, change only this README to add the one-line command and source
 link, both pointing to the full SHA of the source commit. From a clean
@@ -236,8 +228,9 @@ checkout with both commits available, run
 `/usr/bin/python3 -I -B verify-release.py`. The check verifies the entire command,
 source link, pinned ancestor, version and build number. It also rejects
 nested installer commands and differences outside the README.
-For a stable release, omit the `Beta ` prefix. Before public distribution,
-verify that Issues and private security reporting are available to users.
+For a stable release, omit the beta label in both revisions. Verify Issues
+before publication. Enable and check private security reporting when the
+repository becomes public.
 
 ## License
 

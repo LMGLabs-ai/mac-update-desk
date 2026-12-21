@@ -20,9 +20,10 @@ def verify_version(readme):
     if not template:
         sys.exit("Missing app version metadata.")
     info = plistlib.loads(template[1].encode())
-    versions = re.findall(r"^\*\*(?:Beta )?([0-9.]+) \(build ([0-9]+)\)\*\*", readme, re.M)
-    if versions != [(info.get("CFBundleShortVersionString"), info.get("CFBundleVersion"))]:
+    versions = re.findall(r"^\*\*(Beta )?([0-9.]+) \(build ([0-9]+)\)\*\*", readme, re.M)
+    if len(versions) != 1 or versions[0][1:] != (info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")):
         sys.exit("README version and build must match the app bundle.")
+    return versions[0][0]
 
 
 def main():
@@ -51,10 +52,10 @@ def main():
     if git("diff", "--name-only", pin, "HEAD", "--", ".", ":(exclude)README.md"):
         sys.exit("Stale installer. Pin a snapshot matching all files except README.md.")
     source = git("show", pin + ":README.md")
-    if "checkout -q --detach" in source:
+    if any(marker in source for marker in ("checkout -q --detach", "git clone ", f"{REPO}/tree/")):
         sys.exit("The source snapshot must only contain the local install steps.")
-    verify_version(readme)
-    verify_version(source)
+    if verify_version(readme) != verify_version(source):
+        sys.exit("Beta labels must match in the source and release READMEs.")
     if git("status", "--porcelain"):
         sys.exit("Commit or set aside local changes before verifying a release.")
     print("Verified installer source", pin)

@@ -129,6 +129,10 @@ def apply(keys, updates, run):
             print(f"Updating {len(batch)} {kind} package(s). Keep this window open…", flush=True)
             started = True
             run(["upgrade", *flags, "--", *(key.split(":")[1] for key in batch)])
+        except KeyboardInterrupt:
+            if completed or started:
+                raise
+            raise Stop("Interrupted before any upgrades started.") from None
         except Stop as error:
             prior = " Earlier upgrades may have completed." if completed else ""
             warning = " Check for partial changes." if completed or started else " No upgrades started."

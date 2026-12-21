@@ -56,7 +56,30 @@ PLIST
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(self.pin, result.stdout)
 
+    def change_source(self, text):
+        self.readme.write_text(text)
+        previous = self.pin
+        self.pin = self.snapshot()
+        self.command = self.command.replace(previous, self.pin)
+
+    def test_rejects_stale_install_references_in_source(self):
+        for extra in (f"[old]({self.url}/tree/{self.pin})", f"git clone {self.url}.git",
+                      f"checkout -q --detach {self.pin}"):
+            with self.subTest(extra=extra):
+                self.change_source("**Beta 0.2.1 (build 3)**\n" + extra)
+                result = self.verify()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("local install steps", result.stderr)
+
+    def test_rejects_beta_label_drift(self):
+        result = self.verify(label="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Beta", result.stderr)
+        self.change_source("**0.2.1 (build 3)**\n")
+        self.assertNotEqual(self.verify().returncode, 0)
+
     def test_release_without_beta_label(self):
+        self.change_source("**0.2.1 (build 3)**\n")
         result = self.verify(label="")
         self.assertEqual(result.returncode, 0, result.stderr)
 

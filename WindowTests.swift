@@ -57,6 +57,12 @@ struct WindowTests {
         await desk.run()
         precondition(desk.rows.count == 1 && desk.rows[0].name == "iTerm" && desk.error.isEmpty)
         let item = desk.rows[0]
+        let missing = Desk(script: nil)
+        await missing.run([item])
+        precondition(missing.stopTitle == "No updates started" && !missing.showingResults)
+        precondition(missing.outcomes.isEmpty && missing.error == "The updater is missing. Rebuild Update Desk.")
+        await missing.run()
+        precondition(missing.error == "The updater is missing. Rebuild Update Desk.")
         let stale = Desk(script: script)
         let changed = Package(key: "formula:stale", installed: "1", target: "2", reason: "", held: false)
         stale.rows = [changed]

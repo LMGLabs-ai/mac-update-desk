@@ -239,7 +239,8 @@ final class Desk: ObservableObject {
             }
             rows = []
             checked = nil
-            let message = (error as? Failure)?.message ?? "Couldn’t read the Homebrew report."
+            let message = (error as? HelperError)?.error ?? (error as? Failure)?.message
+                ?? "Couldn’t read the Homebrew report."
             self.error = [self.error, message].filter { !$0.isEmpty }.joined(separator: " ")
         }
     }
@@ -249,7 +250,7 @@ final class Desk: ObservableObject {
 
     private func invoke(_ request: Request) async throws -> String {
         guard let script else {
-            throw Failure(message: "The updater is missing. Rebuild Update Desk.")
+            throw HelperError(error: "The updater is missing. Rebuild Update Desk.")
         }
         let input = Pipe(), output = Pipe(), process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -261,7 +262,7 @@ final class Desk: ObservableObject {
         process.standardError = FileHandle.nullDevice
         let data = try JSONEncoder().encode(request)
         do { try process.run() } catch {
-            throw Failure(message: "Couldn’t start Python. Check Apple’s Command Line Tools.")
+            throw HelperError(error: "Couldn’t start Python. Check Apple’s Command Line Tools.")
         }
         running = process
         defer {

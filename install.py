@@ -63,12 +63,19 @@ def build(source, tmp, env):
             output, _ = proc.communicate(timeout=600)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
             # Stop compilers before removing the directory they are writing to.
-            with suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-                time.sleep(0.5)
-            proc.poll()
-            with suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
+            previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in INTERRUPTS}
+            try:
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    time.sleep(0.5)
+                proc.poll()
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with suppress(subprocess.TimeoutExpired, PermissionError):
+                    proc.wait(timeout=5)
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
             raise
         if proc.returncode:
             raise subprocess.CalledProcessError(proc.returncode, command)
