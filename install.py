@@ -33,15 +33,21 @@ def main():
     source = Path(__file__).resolve().parent
     print("Building Update Desk…", flush=True)
     env = dict(os.environ, PATH="/usr/bin:/bin:/usr/sbin:/sbin")
-    bundle = subprocess.check_output([str(source / "build-app.sh")], cwd=source,
-                                     env=env, text=True).rstrip("\n")
-    with tempfile.TemporaryDirectory(dir=apps, prefix=".update-desk-") as tmp:
-        staged = Path(tmp) / target.name
-        subprocess.run(["/usr/bin/ditto", bundle, staged], check=True)
+    build_and_install(source, target, env)
+    print(f"Installed {target}\nOpen Update Desk from Finder to check for updates.")
+
+
+def build_and_install(source, target, env):
+    # Keep the entire build on the destination volume for an atomic move.
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".update-desk-") as tmp:
+        bundle = subprocess.check_output([str(source / "build-app.sh"), tmp], cwd=source,
+                                         env=env, text=True).rstrip("\n")
+        staged = Path(bundle)
+        if staged.name != target.name or staged.parent.parent != Path(tmp) or staged.is_symlink():
+            sys.exit("Unexpected build output. Installation stopped.")
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True)
         require_empty_slot(target)
         staged.rename(target)
-    print(f"Installed {target}\nOpen Update Desk from Finder to check for updates.")
 
 
 if __name__ == "__main__":

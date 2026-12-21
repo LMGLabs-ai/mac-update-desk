@@ -1,8 +1,9 @@
 #!/bin/zsh -f
 set -eu
 cd -- "${0:A:h}"
-mkdir -p build
-out=$(/usr/bin/mktemp -d "$PWD/build/local.XXXXXXXX")
+parent=${1:-"$PWD/build"}
+mkdir -p -- "$parent"
+out=$(/usr/bin/mktemp -d "$parent/local.XXXXXXXX")
 app="$out/Update Desk.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp desk.py LICENSE "$app/Contents/Resources/"

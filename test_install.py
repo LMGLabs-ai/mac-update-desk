@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+import install
+
 
 class InstallerTests(unittest.TestCase):
     def setUp(self):
@@ -51,3 +53,14 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already exists", result.stderr)
         self.assertTrue(self.target.is_symlink())
+
+    def test_build_failure_leaves_no_staging_or_source_artifacts(self):
+        builder = self.home / "build-app.sh"
+        builder.write_text('#!/bin/sh\nmkdir -p "${1:-build}/unfinished"\nexit 42\n')
+        builder.chmod(0o700)
+        self.apps.mkdir()
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            install.build_and_install(self.home, self.target, {"PATH": "/usr/bin:/bin"})
+        self.assertEqual(error.exception.returncode, 42)
+        self.assertFalse((self.home / "build").exists())
+        self.assertEqual(list(self.apps.iterdir()), [])

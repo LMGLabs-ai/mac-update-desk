@@ -41,14 +41,20 @@ struct UpdateEvent: Decodable {
 struct Request: Codable {
     let action: String
     let selection: [Package]?
+    let includeSelfUpdating: Bool
 }
 
 @MainActor
 final class Lifecycle: NSObject, NSApplicationDelegate {
-    static var installing = false
+    static var busy = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // A helper that exits before reading its request must not kill the app.
+        signal(SIGPIPE, SIG_IGN)
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if Self.installing {
+        if Self.busy {
             NSSound.beep()
             return .terminateCancel
         }
@@ -58,9 +64,50 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
+// Keep SwiftUI's window delegate. Removing closable also disables Command-W.
+struct WindowGuard: NSViewRepresentable {
+    let busy: Bool
+
+    final class Anchor: NSView {
+        var busy = false { didSet { updateWindow() } }
+        override func viewDidMoveToWindow() { updateWindow() }
+
+        private func updateWindow() {
+            guard let window, window.styleMask.contains(.closable) == busy else { return }
+            if busy { window.styleMask.remove(.closable) }
+            else { window.styleMask.insert(.closable) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) { view.busy = busy }
+}
+
 @MainActor
 final class Desk: ObservableObject {
     @Published var search = ""
+    @Published var includeSelfUpdating = false
+    @Published private(set) var stopping = false
+    @Published private(set) var stopTitle = ""
+    @Published private(set) var running: Process?
+    @Published var confirmStop = false
+
+    func stop() {
+        guard let running, running.isRunning, !stopping else { return }
+        stopping = true
+        activity = "Stopping… Keep this window open."
+        running.terminate()
+    }
+
+    private func stopped() {
+        rows = []
+        selected.removeAll()
+        checked = nil
+        stopTitle = queue.isEmpty ? "Scan stopped" : "Queue stopped"
+        error = queue.isEmpty ? "Choose Check again to retry." :
+            "Some changes may be partial. Check active installers before scanning again."
+    }
+
     @Published var review: [Package] = []
     @Published var explanation: Package?
     @Published var rows: [Package] = []
@@ -82,34 +129,45 @@ final class Desk: ObservableObject {
     var picks: [Package] { rows.filter { !$0.held && selected.contains($0.key) }.sorted { !$0.app && $1.app } }
 
     func run(_ approved: [Package]? = nil) async {
-        guard !busy else { return }
+        guard !busy, !Lifecycle.busy else { return }
         let installing = approved != nil
-        Lifecycle.installing = installing
+        Lifecycle.busy = true
         defer {
             queue = []
             events = [:]
-            Lifecycle.installing = false
+            Lifecycle.busy = false
+            stopping = false
+            confirmStop = false
             activity = ""
         }
         error = ""
+        stopTitle = ""
         selected.removeAll()
         if let approved {
             queue = approved
             outcomes = []
             activity = "Checking selected versions…"
             do {
-                let report = try await invoke(Request(action: "install", selection: approved))
+                let report = try await invoke(Request(action: "install", selection: approved, includeSelfUpdating: includeSelfUpdating))
                 outcomes = try JSONDecoder().decode([Outcome].self, from: Data(report.utf8))
             } catch {
+                if stopping {
+                    stopped()
+                    return
+                }
                 self.error = (error as? Failure)?.message ?? "Couldn’t confirm the result. Check for partial changes."
             }
         }
         activity = installing ? "Refreshing update list…" : "Checking Homebrew…"
         do {
-            let report = try await invoke(Request(action: "scan", selection: nil))
+            let report = try await invoke(Request(action: "scan", selection: nil, includeSelfUpdating: includeSelfUpdating))
             rows = try JSONDecoder().decode([Package].self, from: Data(report.utf8))
             checked = Date()
         } catch {
+            if stopping {
+                stopped()
+                return
+            }
             rows = []
             checked = nil
             let message = (error as? Failure)?.message ?? "Couldn’t read the Homebrew report."
@@ -136,31 +194,46 @@ final class Desk: ObservableObject {
         do { try process.run() } catch {
             throw Failure(message: "Couldn’t start Python. Check Apple’s Command Line Tools.")
         }
+        running = process
+        defer {
+            running = nil
+            confirmStop = false
+        }
         let writer = input.fileHandleForWriting
         let send = Task.detached {
             defer { try? writer.close() }
             try writer.write(contentsOf: data)
         }
         var last = ""
-        for try await line in output.fileHandleForReading.bytes.lines {
-            last = line
-            if request.action == "install", line.hasPrefix("{"),
-               let event = try? JSONDecoder().decode(UpdateEvent.self, from: Data(line.utf8)),
-               let item = queue.first(where: { $0.key == event.key }) {
-                events[event.key] = event
-                activity = event.active ? "\(item.name) · \(event.label)" : "Preparing next update…"
-            } else if line == "Checking results…" {
-                activity = line
+        var readFailure: Error?
+        do {
+            for try await line in output.fileHandleForReading.bytes.lines {
+                if stopping { continue }
+                last = line
+                if request.action == "install", line.hasPrefix("{"),
+                   let event = try? JSONDecoder().decode(UpdateEvent.self, from: Data(line.utf8)),
+                   let item = queue.first(where: { $0.key == event.key }) {
+                    events[event.key] = event
+                    activity = event.active ? "\(item.name) · \(event.label)" : "Preparing next update…"
+                } else if line == "Checking results…" {
+                    activity = line
+                }
             }
+        } catch {
+            if process.isRunning { process.terminate() }
+            readFailure = error
         }
-        try await send.value
-        process.waitUntilExit()
+        let sent = await send.result
+        await Task.detached { process.waitUntilExit() }.value
+        if stopping { throw CancellationError() }
         guard process.terminationStatus == 0 else {
             let known = ["Homebrew", "Check ", "Cannot ", "Could not ", "Run as ", "Unexpected ",
                          "Updates ", "The selection", "formula phase", "cask phase", "Interrupted."]
             throw Failure(message: known.contains(where: { last.hasPrefix($0) }) ? last :
                 "Couldn’t complete this request. Check Homebrew and Apple’s Command Line Tools before retrying.")
         }
+        if let readFailure { throw readFailure }
+        try sent.get()
         return last
     }
 }
@@ -204,7 +277,7 @@ struct UpdateQueue: View {
                 Text("\(processed) of \(desk.queue.count) processed").monospacedDigit()
             }
             ProgressView(value: Double(processed), total: Double(desk.queue.count))
-            Text("Updates run one at a time. Speed is estimated during measurable downloads.")
+            Text("Keep this window open or choose Stop queue. Speeds are estimates.")
                 .font(.callout).foregroundStyle(.secondary)
             ScrollView {
                 VStack(spacing: 0) {
@@ -243,16 +316,17 @@ struct UpdateQueue: View {
 }
 
 struct Dashboard: View {
-    @StateObject private var desk = Desk()
+    @ObservedObject var desk: Desk
     private var visible: [Package] {
         desk.rows.filter { desk.search.isEmpty || $0.name.localizedCaseInsensitiveContains(desk.search) ||
             $0.key.localizedCaseInsensitiveContains(desk.search) }
     }
     private var available: Int { desk.rows.filter { !$0.held }.count }
     private var headline: String {
+        if !desk.stopTitle.isEmpty { return desk.stopTitle }
         if !desk.error.isEmpty && desk.checked == nil { return "Couldn’t refresh updates" }
         if desk.checked == nil { return "Checking for updates…" }
-        if desk.rows.isEmpty { return "You’re up to date" }
+        if desk.rows.isEmpty { return "No updates in local Homebrew data" }
         if available == 0 { return "Only review items remain" }
         return "\(available) update\(available == 1 ? "" : "s") available"
     }
@@ -266,8 +340,8 @@ struct Dashboard: View {
                 HStack {
                     Text(title).font(.headline)
                     Spacer()
-                    if apps {
-                        Button(all ? "Clear apps" : (desk.search.isEmpty ? "Select all apps" : "Select visible apps")) {
+                    if apps && !desk.includeSelfUpdating {
+                        Button(all ? (desk.search.isEmpty ? "Clear apps" : "Clear visible apps") : (desk.search.isEmpty ? "Select all apps" : "Select visible apps")) {
                             if all { desk.selected.subtract(ids) } else { desk.selected.formUnion(ids) }
                         }.buttonStyle(.link)
                     }
@@ -309,6 +383,16 @@ struct Dashboard: View {
                                 Text("Checked \(date.formatted(date: .omitted, time: .shortened)) · \(desk.rows.count - available) for review")
                                     .foregroundStyle(.secondary)
                             }
+                            Text("Check again uses local Homebrew data. To refresh available versions, run brew update in Terminal first.")
+                                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            Toggle("Include apps that may update themselves", isOn: $desk.includeSelfUpdating)
+                                .onChange(of: desk.includeSelfUpdating) { _ in
+                                    Task { await desk.run() }
+                                }
+                            if desk.includeSelfUpdating {
+                                Text("Select apps individually. Check the version in each app before replacing it.")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
                             if !desk.outcomes.isEmpty {
                                 Button("Last batch · " + desk.summary) { desk.showingResults = true }
                                     .buttonStyle(.link)
@@ -319,7 +403,7 @@ struct Dashboard: View {
                         group("Apps", visible.filter { $0.app && !$0.held }, apps: true)
                         group("Developer tools", visible.filter { !$0.app && !$0.held })
                         group("Needs review", visible.filter(\.held))
-                        Label("Only software managed by Homebrew is shown. Versions use local Homebrew metadata.", systemImage: "info.circle")
+                        Label("Only software managed by Homebrew is shown.", systemImage: "info.circle")
                             .font(.callout).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(25)
                 }.disabled(desk.busy)
@@ -330,16 +414,22 @@ struct Dashboard: View {
                     ProgressView().controlSize(.small)
                     Text(desk.activity).font(.callout).monospacedDigit().lineLimit(2)
                 } else {
-                    let eligible = Set(visible.filter { !$0.held }.map(\.key))
-                    Button(desk.search.isEmpty ? "Select All" : "Select Visible") {
+                    let eligible = Set(visible.filter { !$0.held && !($0.app && desk.includeSelfUpdating) }.map(\.key))
+                    Button(desk.includeSelfUpdating ? "Select visible tools" : (desk.search.isEmpty ? "Select All" : "Select Visible")) {
                         desk.selected.formUnion(eligible)
                     }.disabled(eligible.isSubset(of: desk.selected))
                     Text(desk.selected.isEmpty ? "No updates selected" : "\(desk.selected.count) selected").foregroundStyle(.secondary)
                     if !desk.selected.isEmpty { Button("Clear") { desk.selected.removeAll() }.buttonStyle(.link) }
                 }
                 Spacer()
-                Button("Review updates") { desk.review = desk.picks }.buttonStyle(.borderedProminent)
-                    .controlSize(.large).disabled(desk.busy || desk.selected.isEmpty)
+                if desk.busy {
+                    Button(desk.queue.isEmpty ? "Stop scan" : "Stop queue") {
+                        if desk.queue.isEmpty { desk.stop() } else { desk.confirmStop = true }
+                    }.disabled(desk.stopping || desk.running == nil)
+                } else {
+                    Button("Review updates") { desk.review = desk.picks }.buttonStyle(.borderedProminent)
+                        .controlSize(.large).disabled(desk.selected.isEmpty)
+                }
             }.padding(16).background(.bar)
         }
         .frame(minWidth: 600, minHeight: 460)
@@ -350,8 +440,14 @@ struct Dashboard: View {
                 Label("Check again", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon)
             }.disabled(desk.busy).keyboardShortcut("r")
         }
-        .task { await desk.run() }
-        .interactiveDismissDisabled(desk.busy)
+        .task { if desk.checked == nil { await desk.run() } }
+        .background(WindowGuard(busy: desk.busy))
+        .alert("Stop the update queue?", isPresented: $desk.confirmStop) {
+            Button("Keep going", role: .cancel) {}
+            Button("Stop updates", role: .destructive) { desk.stop() }
+        } message: {
+            Text("This interrupts the current operation and skips the rest. Completed updates stay installed. Some installers may keep running or leave partial changes.")
+        }
         .alert("Why is this locked?", isPresented: Binding(get: { desk.explanation != nil }, set: { if !$0 { desk.explanation = nil } })) {
             Button("OK") { desk.explanation = nil }
         } message: { Text(desk.explanation?.reason ?? "") }
@@ -406,7 +502,8 @@ struct Dashboard: View {
 @main
 struct UpdateDesk: App {
     @NSApplicationDelegateAdaptor(Lifecycle.self) var lifecycle
+    @StateObject private var desk = Desk()
     var body: some Scene {
-        Window("Update Desk", id: "desk") { Dashboard() }.defaultSize(width: 740, height: 720)
+        Window("Update Desk", id: "desk") { Dashboard(desk: desk) }.defaultSize(width: 740, height: 720)
     }
 }

@@ -43,9 +43,10 @@ machine paths or sensitive logs in public issues.
 ## Installation and updates
 
 Review the pinned source revision linked in the README before running it.
-The installer builds from that checkout with Apple’s tools and stages a
-copy in a private temporary folder under your Applications directory.
-It verifies the copied app’s ad hoc signature before moving it into place.
+The one-line command removes its temporary checkout on shell exit. The
+installer builds with Apple’s tools inside a private temporary folder
+under `~/Applications`. It verifies the app’s ad hoc signature before
+moving it into place and removes build artifacts on normal exit or error.
 This checks bundle integrity only. It does not authenticate a publisher or
 provide Apple notarization. The installer leaves existing copies in place
 and does not add any login items or automatic self-updates.
@@ -57,7 +58,9 @@ Never paste credentials into an install command, a bug report, or a chat.
 
 The local app bundles the Python updater and sends selections through a
 private process pipe. The window can start an upgrade after confirmation.
-The updater compares the displayed package IDs, versions and hold status
+The window blocks closing and quitting during work. Stop queue asks the
+updater to terminate its current command and skip remaining items. Check
+for partial changes before retrying. The updater compares the displayed package IDs, versions and hold status
 against fresh reports before handing the selected IDs to Homebrew. Other
 programs running as your account can still invoke Homebrew directly.
 The window is a convenience, not an authorization boundary. Use a trusted

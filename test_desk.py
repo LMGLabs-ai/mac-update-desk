@@ -547,3 +547,111 @@ with tempfile.NamedTemporaryFile(suffix='.incomplete') as f:
         events = [json.loads(line) for line in self.output.getvalue().splitlines()]
         self.assertTrue(any(e["stage"] == "Downloading" and e.get("rate", 0) > 0 for e in events))
         self.assertNotIn(".incomplete", self.output.getvalue())
+
+    def test_invalid_diagnostic_bytes_do_not_fail_an_upgrade(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stub = Path(folder) / "stub"
+            stub.write_text("#!/bin/sh\nprintf '\\377' >&2\nexit \"$2\"\n")
+            stub.chmod(0o700)
+            for key in (None, "formula:widget"):
+                desk.execute([str(stub), "upgrade", "0"], {}, 5, key)
+                with self.assertRaisesRegex(desk.UpgradeFailure, "exit 1"):
+                    desk.execute([str(stub), "upgrade", "1"], {}, 5, key)
+
+    def test_unusual_versions_only_hold_the_affected_item(self):
+        for version in ["1.0—beta", "1" * 201, "1\u202e2"]:
+            data = json.loads(report("odd", version=version))
+            data["formulae"].append(json.loads(report())["formulae"][0])
+            updates = desk.scan(lambda _: json.dumps(data))
+            self.assertFalse(updates["formula:widget"].held)
+            self.assertTrue(updates["formula:odd"].held)
+            self.assertNotIn(version, updates["formula:odd"].label())
+            self.assertIn("version", updates["formula:odd"].reason)
+        for bad in [None, 123, "", "2\n", "2\x1b"]:
+            with self.assertRaises(desk.Stop):
+                desk.scan(lambda _: report(version=bad))
+
+    def test_window_requires_explicit_opt_in_for_greedy_casks(self):
+        for include in (False, True):
+            calls = []
+            data = json.loads(report("app"))
+            data["casks"], data["formulae"] = data["formulae"], []
+
+            def run(args):
+                calls.append(args)
+                return json.dumps(data)
+
+            options = {"includeSelfUpdating": True} if include else {}
+            rows = desk.window_request(dict(action="scan", **options), run)
+            desk.window_request(dict(action="install", selection=rows, **options), run)
+            self.assertEqual(len(calls), 6)
+            for args in calls:
+                self.assertEqual("--greedy" in args, include, args)
+        with self.assertRaises(desk.Stop):
+            desk.window_request(dict(action="scan", includeSelfUpdating="false"), run)
+
+    def test_common_cask_errors_are_actionable(self):
+        self.assertIn("checksum", desk.upgrade_reason("Cask 'test' does not have a sha256 checksum defined.", 1))
+        self.assertIn("interactive", desk.upgrade_reason("sudo: a terminal is required", 1))
+
+    def test_inventory_still_requires_utf8(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stub = Path(folder) / "stub"
+            stub.write_text("#!/bin/sh\nprintf '\\377'\n")
+            stub.chmod(0o700)
+            with self.assertRaises(UnicodeDecodeError):
+                desk.execute([str(stub), "outdated"], {}, 5)
+
+    def test_sigterm_stops_active_child_before_next_upgrade(self):
+        script = """
+import json, runpy, signal, sys
+from pathlib import Path
+d = runpy.run_path(sys.argv[1])
+signal.signal(signal.SIGTERM, d['interrupt'])
+rows = [dict(name=n, installed_versions=['1'], current_version='2', pinned=False)
+        for n in ['first', 'second']]
+def run(args):
+    if args[0] == 'outdated':
+        return json.dumps(dict(formulae=rows, casks=[]))
+    if '--dry-run' not in args:
+        if args[-1] == 'second':
+            Path('second').touch()
+        d['execute']([sys.executable, '-I', '-c', sys.argv[2], str(Path.cwd())], {}, 12)
+selection = d['window_request'](dict(action='scan'), run)
+try:
+    d['window_request'](dict(action='install', selection=selection), run)
+except KeyboardInterrupt:
+    print('stopped', flush=True)
+"""
+        child = """
+import os, signal, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+def stop(*_):
+    (root / 'terminated').touch()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+(root / 'ready').touch()
+time.sleep(10)
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with subprocess.Popen([sys.executable, "-I", "-B", "-c", script,
+                                   str(Path(desk.__file__).resolve()), child],
+                                  cwd=root, stdout=subprocess.PIPE, text=True) as proc:
+                try:
+                    deadline = time.monotonic() + 6
+                    while not (root / "ready").exists() and time.monotonic() < deadline:
+                        if proc.poll() is not None:
+                            break
+                        time.sleep(.03)
+                    self.assertTrue((root / "ready").exists())
+                    proc.terminate()
+                    out, _ = proc.communicate(timeout=9)
+                    self.assertEqual(proc.returncode, 0)
+                    self.assertIn("stopped", out)
+                    self.assertTrue((root / "terminated").exists())
+                    self.assertFalse((root / "second").exists())
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()

@@ -33,8 +33,8 @@ class Update(NamedTuple):
 TOKEN = r"[a-z0-9][a-z0-9+_.@-]*"
 
 
-def scan(run):
-    raw = run(["outdated", "--json=v2", "--greedy"])
+def scan(run, *, greedy=True):
+    raw = run(["outdated", "--json=v2"] + (["--greedy"] if greedy else []))
     try:
         data = json.loads(raw)
         updates = {}
@@ -49,11 +49,16 @@ def scan(run):
                     raise ValueError
                 if not isinstance(versions, list) or not versions or type(pinned) is not bool:
                     raise ValueError
-                if not all(re.fullmatch(r"[ -~]{1,200}", v) for v in versions + [target]):
+                if any(not isinstance(v, str) or not v or re.search(r"[\x00-\x1f\x7f]", v)
+                       for v in versions + [target]):
                     raise ValueError
                 key = kind + ":" + name
                 if key in updates:
                     raise ValueError
+                if any(not v.isascii() or len(v) > 200 for v in versions + [target]):
+                    updates[key] = Update(key, "Unknown", "Unknown", True,
+                                          "Unusual version format. Check this item in Homebrew.")
+                    continue
                 unstable = any(v.upper().startswith("HEAD") or " " in v or v.lower() == "latest"
                                for v in versions + [target])
                 reason = ""
@@ -242,6 +247,8 @@ def upgrade_reason(stderr, code):
         return "Pinned dependencies: " + ", ".join(match[1].split()) + ". Pins left unchanged."
     for phrase, message in [
         ("checksum mismatch", "Checksum verification failed. Do not bypass it."),
+        ("does not have a sha256 checksum", "A required checksum is missing."),
+        ("sudo: a terminal is required", "This installer requires an interactive terminal."),
         ("no checksum", "A required checksum is missing."),
         ("failed to download", "Download failed. Check your connection."),
         ("permission denied", "Homebrew could not access a required file."),
@@ -307,7 +314,8 @@ def execute(command, env, timeout, key=None):
     diagnostic = subprocess.PIPE if command[1] == "upgrade" else subprocess.DEVNULL
     proc = subprocess.Popen(command, env=env, cwd="/", start_new_session=True,
                             stdin=subprocess.DEVNULL, stderr=diagnostic,
-                            stdout=output, text=True, encoding="utf-8")
+                            stdout=output, text=True, encoding="utf-8",
+                            errors="replace" if command[1] == "upgrade" else "strict")
     try:
         stdout, stderr = monitor(proc, timeout, key) if key else proc.communicate(timeout=timeout)
     except (KeyboardInterrupt, subprocess.TimeoutExpired, OSError, UnicodeError):
@@ -357,7 +365,7 @@ def brew(args, track=False):
         raise Stop(f"Homebrew {args[0]} failed. Check active installers before retrying.") from None
 
 
-def window_batch(keys, current, run):
+def window_batch(keys, current, run, *, greedy=False):
     if len(set(keys)) != len(keys) or any(current[key].held for key in keys):
         raise Stop("Choose distinct eligible updates.")
     results = []
@@ -365,7 +373,9 @@ def window_batch(keys, current, run):
     for key in sorted(keys, key=lambda k: k.startswith("cask:")):
         kind, name = key.split(":", 1)
         flags = ["--formula"] if kind == "formula" else [
-            "--cask", "--greedy", "--require-sha", "--no-quit"]
+            "--cask", "--require-sha", "--no-quit"]
+        if greedy and kind == "cask":
+            flags.append("--greedy")
         args = [*flags, "--", name]
         result = dict(key=key, status="Skipped", detail="Batch stopped before this item.")
         results.append(result)
@@ -377,7 +387,7 @@ def window_batch(keys, current, run):
             progress(key, "Checking")
             run(["upgrade", "--dry-run", *args])
             # Earlier upgrades can change a dependency or remove it from the report.
-            if scan(run).get(key) != current[key]:
+            if scan(run, greedy=greedy).get(key) != current[key]:
                 result["detail"] = "No longer listed or version changed. Review again."
                 continue
             progress(key, "Installing")
@@ -397,7 +407,7 @@ def window_batch(keys, current, run):
     pending = [r for r in results if r["status"] == "Pending"]
     if pending:
         try:
-            remaining = scan(run)
+            remaining = scan(run, greedy=greedy)
         except Stop:
             remaining = None
         for result in pending:
@@ -412,21 +422,26 @@ def window_batch(keys, current, run):
 
 
 def window_request(request, run):
-    if request == {"action": "scan"}:
-        return [item._asdict() for item in scan(run).values()]
-    if not isinstance(request, dict) or request.get("action") != "install":
+    if not isinstance(request, dict):
+        raise Stop("Unknown window request.")
+    greedy = request.get("includeSelfUpdating", False)
+    if type(greedy) is not bool:
+        raise Stop("Unknown window request.")
+    if request.get("action") == "scan" and not request.keys() - {"action", "includeSelfUpdating"}:
+        return [item._asdict() for item in scan(run, greedy=greedy).values()]
+    if request.get("action") != "install":
         raise Stop("Unknown window request.")
     selection = request.get("selection")
     if not isinstance(selection, list) or not selection:
         raise Stop("Choose at least one update.")
-    current = scan(run)
+    current = scan(run, greedy=greedy)
     keys = []
     for row in selection:
         key = row.get("key") if isinstance(row, dict) else None
         if not isinstance(key, str) or key not in current or current[key]._asdict() != row:
             raise Stop("The selection changed. Check again and review the new versions.")
         keys.append(key)
-    return window_batch(keys, current, run)
+    return window_batch(keys, current, run, greedy=greedy)
 
 
 def window_main():
