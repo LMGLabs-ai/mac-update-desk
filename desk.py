@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import re
+import select
 import signal
 import stat
 import subprocess
@@ -245,22 +246,36 @@ def upgrade_reason(stderr, code):
     match = re.search(r"brew unpin (" + TOKEN + r"(?: " + TOKEN + r")*)`", stderr)
     if match and "pinned dependencies" in stderr:
         return "Pinned dependencies: " + ", ".join(match[1].split()) + ". Pins left unchanged."
+    diagnostic = stderr.lower()
     for phrase, message in [
         ("checksum mismatch", "Checksum verification failed. Do not bypass it."),
         ("does not have a sha256 checksum", "A required checksum is missing."),
         ("sudo: a terminal is required", "This installer requires an interactive terminal."),
         ("no checksum", "A required checksum is missing."),
+        ("no space left on device", "Free up disk space before retrying."),
+        ("already an app at", "An existing app is in the way. Check its source before replacing it."),
+        ("is currently running", "Save your work and close the running app before retrying."),
+        ("is still running", "Save your work and close the running app before retrying."),
+        ("please quit", "Save your work and close the running app before retrying."),
+        ("xcode license", "Open Xcode and review its license before retrying."),
+        ("could not resolve host", "Check your network and DNS settings, then retry."),
+        ("couldn't resolve host", "Check your network and DNS settings, then retry."),
+        ("ssl certificate", "Check the network and system clock. Keep certificate checks enabled."),
+        ("certificate verify failed", "Check the network and system clock. Keep certificate checks enabled."),
+        ("ssl connect error", "Secure connection failed. Check the network and system clock."),
         ("failed to download", "Download failed. Check your connection."),
         ("permission denied", "Homebrew could not access a required file."),
         ("already locked", "Another Homebrew operation is using this package."),
     ]:
-        if phrase in stderr.lower():
+        if phrase in diagnostic:
             return message
     return f"Homebrew upgrade failed (exit {code}). Check Homebrew before retrying."
 
 
-def progress(key, stage, rate=None):
+def progress(key, stage, rate=None, *, detail=""):
     event = dict(key=key, stage=stage)
+    if detail:
+        event["detail"] = detail
     if rate:
         event["rate"] = rate
     print(json.dumps(event), flush=True)
@@ -273,7 +288,7 @@ def download_sizes(group):
             ["/usr/sbin/lsof", "-nP", "-a", "-g", str(group), "-d", "0-999", "-s", "-F0ftaisn"],
             env={}, cwd="/", stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1)
     except (OSError, subprocess.SubprocessError):
-        return {}
+        return None
     sizes = {}
     for record in data.split(b"\n"):
         fields = {f[:1]: f[1:] for f in record.split(b"\0") if f}
@@ -286,20 +301,43 @@ def download_sizes(group):
 
 
 def monitor(proc, timeout, key):
+    # Wait for Homebrew itself. A detached helper can keep stderr open indefinitely.
+    tail = bytearray()
+    limit = 64 * 1024
+    fd = proc.stderr.fileno() if proc.stderr else None
+    reader = select.poll()
+    if fd is not None:
+        os.set_blocking(fd, False)
+        reader.register(fd, select.POLLIN)
+
+    def read_chunk():
+        chunk = os.read(fd, limit)
+        tail.extend(chunk)
+        del tail[:-limit]
+        return bool(chunk)
+
     previous = {}
-    last = time.monotonic()
+    last = last_probe = time.monotonic()
     deadline = last + timeout
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired(proc.args, timeout)
-        try:
-            return proc.communicate(timeout=min(0.7, remaining))
-        except subprocess.TimeoutExpired:
-            if remaining <= 0.7:
-                raise
-        sizes = download_sizes(proc.pid)
+    while proc.poll() is None:
         now = time.monotonic()
+        if now >= deadline:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        if not key or now - last_probe < 0.7:
+            delay = min(0.1, deadline - now)
+            if fd is None:
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=delay)
+            elif reader.poll(max(1, int(delay * 1000))):
+                if not read_chunk():
+                    fd = None
+            continue
+        sizes = download_sizes(proc.pid)
+        now = last_probe = time.monotonic()
+        if sizes is None:
+            if previous:
+                progress(key, "Downloading")
+            continue
         if sizes:
             # Ignore bytes already present when a download first appears.
             delta = sum(max(0, sizes[i] - previous[i]) for i in sizes.keys() & previous.keys())
@@ -307,6 +345,14 @@ def monitor(proc, timeout, key):
         elif previous:
             progress(key, "Installing")
         previous, last = sizes, now
+
+    # Drain remaining buffered diagnostics without waiting on descendants.
+    if fd is not None and proc.returncode:
+        with suppress(BlockingIOError):
+            for _ in range(4):
+                if not read_chunk():
+                    break
+    return tail.decode("utf-8", errors="replace")
 
 
 def execute(command, env, timeout, key=None):
@@ -317,7 +363,10 @@ def execute(command, env, timeout, key=None):
                             stdout=output, text=True, encoding="utf-8",
                             errors="replace" if command[1] == "upgrade" else "strict")
     try:
-        stdout, stderr = monitor(proc, timeout, key) if key else proc.communicate(timeout=timeout)
+        if key or command[1] == "upgrade":
+            stdout, stderr = None, monitor(proc, timeout, key)
+        else:
+            stdout, stderr = proc.communicate(timeout=timeout)
     except (KeyboardInterrupt, subprocess.TimeoutExpired, OSError, UnicodeError):
         stop_group(proc)
         raise
@@ -399,6 +448,11 @@ def window_batch(keys, current, run, *, greedy=False):
             started = True
             run(["upgrade", *args])
             result.update(status="Pending", detail="")
+        except KeyboardInterrupt:
+            detail = ("Update interrupted. Check for partial changes." if started
+                      else "Stopped during the pre-install check.")
+            result.update(status="Interrupted", detail=detail)
+            raise
         except UpgradeFailure as error:
             result.update(status="Failed" if started else "Skipped", detail=str(error))
         except Stop as error:
@@ -406,7 +460,7 @@ def window_batch(keys, current, run, *, greedy=False):
             result.update(status="Failed", detail=str(error))
             stopped = True
         finally:
-            progress(key, result["status"])
+            progress(key, result["status"], detail=result["detail"])
 
     print("Checking results…", flush=True)
     pending = [r for r in results if r["status"] == "Pending"]
@@ -422,7 +476,7 @@ def window_batch(keys, current, run, *, greedy=False):
                 result.update(status="Unverified", detail="Still reported outdated. Check again.")
             else:
                 result.update(status="Updated", detail="No longer reported outdated by Homebrew.")
-            progress(result["key"], result["status"])
+            progress(result["key"], result["status"], detail=result["detail"])
     return results
 
 

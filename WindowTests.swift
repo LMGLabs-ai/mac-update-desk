@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 // Exercise the real Swift controller and its pipes without opening a window or invoking brew.
 @main
@@ -14,8 +15,17 @@ struct WindowTests {
         request = json.load(sys.stdin)
         if request['action'] == 'install':
             pathlib.Path(__file__).with_suffix(".refresh").touch()
+            if len(request['selection']) > 1:
+                for item, stage in zip(request['selection'], ['Pending', 'Failed', 'Installing']):
+                    detail = 'Download failed.' if stage == 'Failed' else ''
+                    print(json.dumps(dict(key=item['key'], stage=stage, detail=detail)), flush=True)
+                time.sleep(6)
+                sys.exit(1)
             item, = request['selection']
             assert set(item) == {'key', 'installed', 'target', 'held', 'reason'}
+            print(json.dumps(dict(key=item['key'], stage='Pending')), flush=True)
+            print('Checking results…', flush=True)
+            print(json.dumps(dict(key=item['key'], stage='Updated', detail='Done')), flush=True)
             print(json.dumps([dict(key=item['key'], status='Updated', detail='Done')]), flush=True)
             print('warning after JSON', file=sys.stderr)
         elif request['includeSelfUpdating']:
@@ -33,6 +43,8 @@ struct WindowTests {
         await desk.run()
         precondition(desk.rows.count == 1 && desk.rows[0].name == "iTerm" && desk.error.isEmpty)
         let item = desk.rows[0]
+        var messages = [String]()
+        let observer = desk.$activity.sink { messages.append($0) }
         let batch = Task { await desk.run([item]) }
         for _ in 0..<250 {
             if desk.activity == "Refreshing update list…", desk.running?.isRunning == true { break }
@@ -41,12 +53,29 @@ struct WindowTests {
         let refreshing = desk.activity == "Refreshing update list…" && desk.queue.isEmpty
         desk.stop()
         await batch.value
+        observer.cancel()
+        precondition(messages.contains("Checking results…") && !messages.contains("Preparing next update…"))
         precondition(refreshing && desk.stopTitle == "Scan stopped", "Expected a separate refresh")
         precondition(desk.showingResults && desk.summary == "1 updated" && !desk.error.contains("partial"))
         precondition(!desk.busy && !Lifecycle.busy && desk.running == nil)
         desk.includeSelfUpdating = true
         await desk.run()
         precondition(desk.error == "Unknown window request.")
+        let queue = Desk(script: script)
+        let items = ["one", "two", "three", "four"].map {
+            Package(key: "formula:" + $0, installed: "1", target: "2", reason: "", held: false)
+        }
+        let install = Task { await queue.run(items) }
+        for _ in 0..<250 {
+            if queue.events[items[2].key]?.stage == "Installing" { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        queue.stop()
+        await install.value
+        precondition(queue.stopTitle == "Queue stopped" && queue.showingResults)
+        precondition(queue.outcomes.map(\.status) == ["Unverified", "Failed", "Interrupted", "Skipped"])
+        precondition(queue.outcomes[1].detail == "Download failed.")
+        precondition(queue.summary.contains("1 interrupted"))
         print("Window tests passed")
     }
 }

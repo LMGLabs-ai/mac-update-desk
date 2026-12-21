@@ -39,6 +39,7 @@ struct Outcome: Decodable, Identifiable {
 struct UpdateEvent: Decodable {
     let key, stage: String
     let rate: Int64?
+    let detail: String?
     var active: Bool { ["Checking", "Downloading", "Installing"].contains(stage) }
     var label: String {
         if stage == "Pending" { return "Awaiting verification" }
@@ -116,7 +117,21 @@ final class Desk: ObservableObject {
         running.terminate()
     }
 
+    private func recoveryResult(for item: Package) -> Outcome {
+        guard let event = events[item.key] else {
+            return Outcome(key: item.key, status: "Skipped", detail: "Queue stopped before this item.")
+        }
+        if event.stage == "Pending" {
+            return Outcome(key: item.key, status: "Unverified", detail: "Upgrade finished. Scan again to verify.")
+        }
+        if event.active {
+            return Outcome(key: item.key, status: "Interrupted", detail: "Stopped during this item. Check Homebrew before retrying.")
+        }
+        return Outcome(key: item.key, status: event.stage, detail: event.detail ?? "")
+    }
+
     private func stopped() {
+        if !queue.isEmpty { outcomes = queue.map(recoveryResult) }
         rows = []
         selected.removeAll()
         checked = nil
@@ -137,7 +152,7 @@ final class Desk: ObservableObject {
     @Published var events: [String: UpdateEvent] = [:]
     @Published var showingResults = false
     var summary: String {
-        ["Updated", "Skipped", "Failed", "Unverified"].compactMap { status in
+        ["Updated", "Skipped", "Failed", "Interrupted", "Unverified"].compactMap { status in
             let count = outcomes.filter { $0.status == status }.count
             return count == 0 ? nil : "\(count) \(status.lowercased())"
         }.joined(separator: " · ")
@@ -230,18 +245,24 @@ final class Desk: ObservableObject {
             defer { try? writer.close() }
             try writer.write(contentsOf: data)
         }
+        var verifying = false
         var last = ""
         var readFailure: Error?
         do {
             for try await line in output.fileHandleForReading.bytes.lines {
-                if stopping { continue }
                 last = line
                 if request.action == "install", line.hasPrefix("{"),
                    let event = try? JSONDecoder().decode(UpdateEvent.self, from: Data(line.utf8)),
                    let item = queue.first(where: { $0.key == event.key }) {
                     events[event.key] = event
-                    activity = event.active ? "\(item.name) · \(event.label)" : "Preparing next update…"
-                } else if line == "Checking results…" {
+                    if stopping || verifying { continue }
+                    if event.active {
+                        activity = "\(item.name) · \(event.label)"
+                    } else {
+                        activity = event.key == queue.last?.key ? "Finishing queue…" : "Preparing next update…"
+                    }
+                } else if !stopping && line == "Checking results…" {
+                    verifying = true
                     activity = line
                 }
             }
@@ -494,7 +515,7 @@ struct Dashboard: View {
                         }
                     }.textSelection(.enabled)
                 }.frame(height: min(300, CGFloat(desk.outcomes.count) * 85 + 20))
-                if desk.outcomes.contains(where: { $0.status == "Failed" || $0.status == "Unverified" }) {
+                if desk.outcomes.contains(where: { ["Failed", "Interrupted", "Unverified"].contains($0.status) }) {
                     Text("Some changes may be partial. Check Homebrew before retrying.").font(.callout)
                 }
                 HStack { Spacer(); Button("Done") { desk.showingResults = false }.keyboardShortcut(.defaultAction) }

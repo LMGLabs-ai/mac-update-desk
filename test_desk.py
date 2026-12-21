@@ -247,7 +247,8 @@ class DeskTests(unittest.TestCase):
                     patch("desk.time.sleep"):
                 proc = spawn.return_value
                 proc.pid = 123
-                proc.communicate.side_effect = interruption
+                proc.stderr = None
+                proc.poll.side_effect = [interruption, 0]
                 with self.assertRaises(type(interruption)):
                     desk.execute(["test", "upgrade"], {}, 1)
                 self.assertTrue(spawn.call_args.kwargs["start_new_session"])
@@ -260,7 +261,7 @@ class DeskTests(unittest.TestCase):
             script = """
 import os, signal, sys, time
 from pathlib import Path
-marker = Path(sys.argv[1])
+marker = Path(sys.argv[2])
 if os.fork() == 0:
     def terminate(*args):
         marker.write_text("stopped")
@@ -269,8 +270,11 @@ if os.fork() == 0:
     marker.write_text("ready")
 time.sleep(12)
 """
+            stub = Path(folder) / "upgrade-fixture"
+            stub.write_text("#!/usr/bin/python3 -I\n" + script)
+            stub.chmod(0o700)
             with self.assertRaises(subprocess.TimeoutExpired):
-                desk.execute([sys.executable, "-I", "-c", script, str(marker)], {}, 3)
+                desk.execute([str(stub), "upgrade", str(marker)], {}, 3, "formula:demo")
             self.assertEqual(marker.read_text(), "stopped")
 
     def test_stubborn_descendant_stops_after_leader_exits(self):
@@ -305,7 +309,8 @@ time.sleep(12)
         with patch("desk.subprocess.Popen") as spawn, patch("desk.time.sleep"), \
                 patch("desk.os.killpg", side_effect=[None, PermissionError()]):
             proc = spawn.return_value
-            proc.communicate.side_effect = KeyboardInterrupt()
+            proc.stderr = None
+            proc.poll.side_effect = [KeyboardInterrupt(), 0]
             proc.wait.side_effect = wait
             with self.assertRaises(KeyboardInterrupt):
                 desk.execute(["test", "upgrade"], {}, 1)
@@ -531,7 +536,7 @@ sys.exit(99)
             self.assertEqual(desk.download_sizes(12), {b"42": 700})
             self.assertIn("-g", probe.call_args.args[0])
         with patch("subprocess.check_output", side_effect=OSError):
-            self.assertEqual(desk.download_sizes(12), {})
+            self.assertIsNone(desk.download_sizes(12))
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS lsof")
     def test_measure_local_download(self):
@@ -689,3 +694,66 @@ time.sleep(10)
         self.assertEqual(upgraded, ["parent"])
         self.assertEqual(results[1]["status"], "Skipped")
         self.assertIn("dependency", results[1]["detail"])
+
+    def test_upgrade_does_not_wait_for_detached_diagnostic_writer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stub = Path(folder) / "stub"
+            stub.write_text("""#!/usr/bin/python3 -I
+import os, sys, time
+if os.fork() == 0:
+    os.setsid()
+    time.sleep(4)
+    os._exit(0)
+sys.stderr.write('checksum mismatch' + 'x' * 300000 + 'permission denied')
+sys.exit(int(sys.argv[2]))
+""")
+            stub.chmod(0o700)
+            desk.execute([str(stub), "upgrade", "0"], {}, 2, "cask:demo")
+            with self.assertRaisesRegex(desk.UpgradeFailure, "could not access"):
+                desk.execute([str(stub), "upgrade", "1"], {}, 2)
+
+    def test_failed_sample_keeps_download_state_without_stale_rate(self):
+        samples = [{b"42": 5}, {b"42": 10}, None, {}]
+        proc = SimpleNamespace(pid=123, stderr=None, returncode=0)
+        proc.poll = lambda: None if samples else 0
+        with patch("desk.time.monotonic", side_effect=range(12)), \
+                patch("desk.download_sizes", side_effect=lambda _: samples.pop(0)):
+            desk.monitor(proc, 20, "formula:widget")
+        events = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        self.assertEqual([e["stage"] for e in events], ["Downloading"] * 3 + ["Installing"])
+        self.assertIn("rate", events[1])
+        self.assertNotIn("rate", events[2])
+
+    def test_recovery_messages_omit_private_diagnostics(self):
+        for diagnostic, hint in [
+            ("App is currently running", "close"),
+            ("It seems there is already an App at", "existing"),
+            ("No space left on device", "disk space"),
+            ("Could not resolve host", "network"),
+            ("SSL certificate problem", "certificate"),
+            ("You have not agreed to the Xcode license agreements", "license"),
+        ]:
+            with self.subTest(diagnostic=diagnostic):
+                message = desk.upgrade_reason("Failed to download /private/user " + diagnostic, 1)
+                self.assertIn(hint, message.lower())
+                self.assertNotIn("/private/user", message)
+
+    def test_interrupt_reports_active_item_and_retains_prior_failure(self):
+        data = json.loads(report("first"))
+        data["formulae"].extend(json.loads(report("second"))["formulae"])
+
+        def run(args):
+            if args[0] == "outdated":
+                return json.dumps(data)
+            if "--dry-run" in args:
+                return
+            if args[-1] == "first":
+                raise desk.UpgradeFailure("Download failed.")
+            raise KeyboardInterrupt
+
+        rows = desk.window_request({"action": "scan"}, run)
+        with self.assertRaises(KeyboardInterrupt):
+            desk.window_request({"action": "install", "selection": rows}, run)
+        events = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        self.assertEqual(events[-1]["stage"], "Interrupted")
+        self.assertEqual(events[2]["detail"], "Download failed.")

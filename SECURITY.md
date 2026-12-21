@@ -15,6 +15,10 @@ These checks do not validate ACLs, every helper, or changes between inspection
 and execution. Homebrew can still write caches and logs and access the network.
 Shell history and process lists may expose package names.
 
+Update Desk keeps only the last 64 KiB of upgrade diagnostics in memory
+to recognize common errors. It shows short recovery messages and discards
+the raw text. A background helper may keep running after Homebrew exits.
+
 During a native window upgrade, the updater samples open files in the
 current Homebrew process group using /usr/sbin/lsof. It measures growth
 of writable .incomplete files without opening them. Paths stay in memory
