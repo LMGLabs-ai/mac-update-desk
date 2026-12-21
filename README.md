@@ -4,7 +4,7 @@
 Compare installed and available versions, then follow each update through the queue.
 You can also run a report or update an explicit list from Terminal.
 
-**Beta 0.2.0 (build 2)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
+**Beta 0.2.1 (build 3)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
 
 [Install](#install) · [Try it safely](#first-run) · [Terminal](#terminal-launcher) · [Security](SECURITY.md) · [Development](#development)
 
@@ -21,20 +21,14 @@ choose HTTPS and allow Git to use your sign-in. Keep passwords and tokens
 out of the install command. If you prefer, download the reviewed source ZIP
 while signed in, extract it and use the local instructions below.
 
-Review the [pinned beta source](https://github.com/LMGLabs-ai/mac-update-desk/tree/068c26449860672a76ea4f378c7f8b50cb90cc3f)
-before pasting this **one line** into Terminal. It checks out that revision
-in a temporary folder, runs its installer and removes the checkout on exit.
-The pinned README contains local instructions only. The app and installer
-are identical in both revisions.
-
-```sh
-(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach 068c26449860672a76ea4f378c7f8b50cb90cc3f && /usr/bin/python3 -I "$d/install.py")
-```
-
 To install from a local checkout, review [the installer](install.py),
 [build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift)
 and [updater](desk.py). From the root of this checkout, run
 `/usr/bin/python3 -I install.py`.
+
+Before creating an Applications folder, the installer checks the developer
+tools and applies the same Homebrew ownership and permissions rules as the
+app. On a shared Mac, use the account that owns Homebrew.
 
 The installer builds **Update Desk.app** locally, verifies its ad hoc signature,
 and puts it in **~/Applications**. It doesn’t launch the app, run Homebrew,
@@ -87,8 +81,10 @@ During a scan or update, the window stays open. Choose **Stop scan** or
 Stopping a queue may leave partial changes. **Last batch** keeps the reason
 for earlier failures. It marks unfinished work **Interrupted**, items still
 awaiting a check **Unverified**, and items that never started **Skipped**.
-Check for running installers before rescanning. Once the queue finishes, stopping the follow-up scan
-keeps your results and leaves completed updates in place.
+If the updater exits unexpectedly, the window keeps the last known state
+of each item and waits for you to check for running installers before you
+scan again. Stopping the follow-up scan after the queue finishes keeps
+your results and leaves completed updates in place.
 
 The progress bar counts processed items, including skips and failures.
 If a package drops off the outdated list after an earlier update, Results
@@ -101,6 +97,17 @@ lack a required checksum.
 **Updated** means the package left Homebrew’s outdated report. It doesn’t
 guarantee a particular installed version. Self-updating apps can have older
 Homebrew receipts than the versions on disk.
+
+### Disk space and network settings
+
+Update Desk disables automatic Homebrew cleanup. Old versions and downloads
+can take up space. Preview what [Homebrew cleanup](https://docs.brew.sh/Manpage#cleanup-options-formulacask-)
+would remove with `brew cleanup --dry-run`. Run `brew cleanup` separately
+only if you want to remove those files.
+
+Update Desk leaves out shell settings for proxies, custom certificates and
+cask install locations. If your network or app folder depends on these
+settings, use Homebrew directly in your configured Terminal session.
 
 ## Terminal launcher
 
@@ -122,6 +129,7 @@ From a reviewed local checkout, run the interactive picker in Terminal with
 /usr/bin/python3 -I desk.py
 ```
 
+The report and picker explain why each **[review only]** item is locked.
 The report uses Homebrew's available metadata. Automatic Homebrew self-update
 is disabled. Refresh metadata separately with `brew update` when appropriate.
 That command can change Homebrew and taps. Terminal scans include self-updating
@@ -185,8 +193,9 @@ Commit the tested source with local installation steps only. In a second
 commit, change only this README to add the one-line command and source
 link, both pointing to the full SHA of the source commit. From a clean
 checkout with both commits available, run
-`/usr/bin/python3 -I -B verify-release.py`. The check rejects mismatched
-pins, nested installer commands and differences outside the README.
+`/usr/bin/python3 -I -B verify-release.py`. The check verifies the clone URL,
+source link, pinned ancestor, version and build number. It also rejects
+nested installer commands and differences outside the README.
 
 ## License
 

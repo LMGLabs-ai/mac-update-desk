@@ -183,13 +183,18 @@ final class Desk: ObservableObject {
             activity = "Checking selected versions…"
             do {
                 let report = try await invoke(Request(action: "install", selection: approved, includeSelfUpdating: includeSelfUpdating))
-                outcomes = try JSONDecoder().decode([Outcome].self, from: Data(report.utf8))
-            } catch {
-                if stopping {
-                    stopped()
-                    return
+                let results = try JSONDecoder().decode([Outcome].self, from: Data(report.utf8))
+                guard results.map(\.key).sorted() == approved.map(\.key).sorted() else {
+                    throw Failure(message: "The updater returned incomplete results.")
                 }
-                self.error = (error as? Failure)?.message ?? "Couldn’t confirm the result. Check for partial changes."
+                outcomes = results
+            } catch {
+                if !stopping {
+                    self.error = (error as? Failure)?.message ?? "Couldn’t confirm the update results."
+                }
+                // An installer may still be active if the helper exited unexpectedly.
+                stopped()
+                return
             }
             // The next helper only scans. Stopping it cannot interrupt a finished batch.
             queue = []

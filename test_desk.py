@@ -514,6 +514,7 @@ sys.exit(99)
         self.assertEqual([(e["key"], e["stage"]) for e in events], [
             ("formula:widget", "Checking"), ("formula:widget", "Installing"),
             ("formula:widget", "Failed"), ("formula:later", "Skipped")])
+        self.assertEqual(events[-1]["detail"], "Batch stopped before this item.")
         self.assertEqual(calls, ["widget", "widget"])
         self.assertEqual([row["status"] for row in result], ["Failed", "Skipped"])
 
@@ -685,6 +686,8 @@ time.sleep(10)
         def run(args):
             if args[0] == "outdated":
                 return json.dumps(data)
+            if "--dry-run" in args and args[-1] == "dependency":
+                raise desk.UpgradeFailure("Already current.")
             if "--dry-run" not in args:
                 upgraded.append(args[-1])
                 data["formulae"] = []
@@ -757,3 +760,14 @@ sys.exit(int(sys.argv[2]))
         events = [json.loads(line) for line in self.output.getvalue().splitlines()]
         self.assertEqual(events[-1]["stage"], "Interrupted")
         self.assertEqual(events[2]["detail"], "Download failed.")
+
+    def test_terminal_report_and_picker_explain_held_items(self):
+        def run(args):
+            self.assertEqual(args[0], "outdated")
+            return report(pinned=True)
+
+        summary = desk.main([], run)
+        desk.main(["--pick"], run, lambda _: self.fail("Nothing selectable"))
+        for text in [summary, self.output.getvalue()]:
+            self.assertIn("[review only]", text)
+            self.assertIn("Homebrew has pinned this version", text)

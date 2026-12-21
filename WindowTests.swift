@@ -19,6 +19,11 @@ struct WindowTests {
                 for item, stage in zip(request['selection'], ['Pending', 'Failed', 'Installing']):
                     detail = 'Download failed.' if stage == 'Failed' else ''
                     print(json.dumps(dict(key=item['key'], stage=stage, detail=detail)), flush=True)
+                if request['includeSelfUpdating']:
+                    if request['selection'][0]['key'] == 'formula:one':
+                        sys.exit(23)
+                    print('[]', flush=True)
+                    sys.exit(0)
                 time.sleep(6)
                 sys.exit(1)
             item, = request['selection']
@@ -76,6 +81,22 @@ struct WindowTests {
         precondition(queue.outcomes.map(\.status) == ["Unverified", "Failed", "Interrupted", "Skipped"])
         precondition(queue.outcomes[1].detail == "Download failed.")
         precondition(queue.summary.contains("1 interrupted"))
+        let crash = Desk(script: script)
+        crash.includeSelfUpdating = true
+        var refreshed = false
+        let watch = crash.$activity.sink { if $0 == "Refreshing update list…" { refreshed = true } }
+        await crash.run(items)
+        watch.cancel()
+        precondition(!refreshed && crash.showingResults && !crash.busy, "Recover without a new scan")
+        precondition(crash.outcomes.map(\.status) == ["Unverified", "Failed", "Interrupted", "Skipped"])
+        precondition(crash.outcomes[1].detail == "Download failed.")
+        precondition(crash.error.contains("active installers") && crash.checked == nil && crash.rows.isEmpty)
+        // Even valid JSON must account for all approved items.
+        let incomplete = Desk(script: script)
+        incomplete.includeSelfUpdating = true
+        await incomplete.run(Array(items.reversed()))
+        precondition(incomplete.showingResults && incomplete.error.contains("incomplete results"))
+        precondition(incomplete.outcomes.map(\.key) == Array(items.reversed()).map(\.key))
         print("Window tests passed")
     }
 }

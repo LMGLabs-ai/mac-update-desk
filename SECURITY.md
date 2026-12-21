@@ -15,6 +15,15 @@ These checks do not validate ACLs, every helper, or changes between inspection
 and execution. Homebrew can still write caches and logs and access the network.
 Shell history and process lists may expose package names.
 
+The installer checks the same Homebrew paths and permissions as the updater.
+Apple’s compiler and signing tools receive only the account home, user and
+login names, per-user temporary directory, system search path and locale.
+Homebrew also receives its binary directory and explicit settings including
+`HOMEBREW_NO_INSTALL_CLEANUP=1`. Old versions and cached downloads may
+remain until you choose to clean them up. Neither the app nor the Terminal
+updater forwards shell overrides such as `HTTPS_PROXY`, `SSL_CERT_FILE` or
+`HOMEBREW_CASK_OPTS`. Homebrew can still read its own configuration files.
+
 Update Desk keeps only the last 64 KiB of upgrade diagnostics in memory
 to recognize common errors. It shows short recovery messages and discards
 the raw text. A background helper may keep running after Homebrew exits.

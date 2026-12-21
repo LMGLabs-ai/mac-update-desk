@@ -14,3 +14,4 @@
 !/WindowTests.swift
 !/test-window.sh
 !/verify-release.py
+!/test_release.py

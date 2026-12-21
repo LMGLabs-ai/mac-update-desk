@@ -2,6 +2,7 @@
 from contextlib import suppress
 import os
 from pathlib import Path
+import runpy
 import signal
 import stat
 import subprocess
@@ -15,27 +16,36 @@ def require_empty_slot(target):
         sys.exit(f"{target} already exists. Move it aside before installing again.")
 
 
+def check_folder(apps):
+    info = apps.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        sys.exit("Use an Applications folder owned by you, without symlinks or shared write access.")
+
+
 def main():
     if sys.platform != "darwin" or os.getuid() == 0 or os.getuid() != os.geteuid():
         sys.exit("Run as your normal macOS account without sudo.")
     apps = Path.home() / "Applications"
     target = apps / "Update Desk.app"
-    if not os.path.lexists(apps):
-        apps.mkdir(mode=0o700)
-    info = apps.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        sys.exit("Use an Applications folder owned by you, without symlinks or shared write access.")
-    require_empty_slot(target)
+    if os.path.lexists(apps):
+        check_folder(apps)
+        require_empty_slot(target)
     if sys.version_info < (3, 9) or int(os.uname().release.split(".")[0]) < 22:
         sys.exit("Update Desk requires macOS 13 or newer and Apple’s Python 3.9 or newer.")
-    brew = "/opt/homebrew/bin/brew" if os.uname().machine == "arm64" else "/usr/local/bin/brew"
-    if not os.access(brew, os.X_OK):
-        sys.exit(f"Homebrew is required at {brew}. See https://brew.sh/ and use a native Terminal.")
-    if subprocess.run(["/usr/bin/xcrun", "--find", "swiftc"], stdout=subprocess.DEVNULL).returncode:
-        sys.exit("Apple’s Swift compiler is required. Check your Command Line Tools.")
     source = Path(__file__).resolve().parent
+    # Isolated Python omits the checkout from sys.path. Load only this adjacent file.
+    desk = runpy.run_path(str(source / "desk.py"))
+    try:
+        _, env = desk["preflight"]()
+    except desk["Stop"] as error:
+        sys.exit(str(error))
+    if subprocess.run(["/usr/bin/xcrun", "--find", "swiftc"], env=env, timeout=30,
+                      stdout=subprocess.DEVNULL).returncode:
+        sys.exit("Apple’s Swift compiler is required. Check your Command Line Tools.")
+    apps.mkdir(mode=0o700, exist_ok=True)
+    check_folder(apps)
+    require_empty_slot(target)
     print("Building Update Desk…", flush=True)
-    env = dict(os.environ, PATH="/usr/bin:/bin:/usr/sbin:/sbin")
     build_and_install(source, target, env)
     print(f"Installed {target}\nOpen Update Desk from Finder to check for updates.")
 
@@ -67,7 +77,7 @@ def build_and_install(source, target, env):
         if (staged.name != target.name or staged.parent.parent != Path(tmp)
                 or staged.parent.is_symlink() or staged.is_symlink() or not staged.is_dir()):
             sys.exit("Unexpected build output. Installation stopped.")
-        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True, env=env, timeout=30)
         require_empty_slot(target)
         staged.rename(target)
 

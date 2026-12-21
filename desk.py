@@ -28,7 +28,7 @@ class Update(NamedTuple):
     reason: str
 
     def label(self):
-        return f"{self.key}  {self.installed} → {self.target}" + ("  [review only]" if self.held else "")
+        return f"{self.key}  {self.installed} → {self.target}" + (f"  [review only] {self.reason}" if self.held else "")
 
 
 TOKEN = r"[a-z0-9][a-z0-9+_.@-]*"
@@ -382,14 +382,17 @@ def execute(command, env, timeout, key=None):
     return stdout
 
 
-def brew(args, track=False):
+def preflight():
     uid = os.geteuid()
     if sys.platform != "darwin" or uid == 0 or os.getuid() != uid:
         raise Stop("Run as a standard user on macOS.")
     try:
         prefix = {"arm64": "/opt/homebrew", "x86_64": "/usr/local"}[os.uname().machine]
         binary = Path(prefix) / "bin/brew"
-        check_binary(binary, uid)
+        try:
+            check_binary(binary, uid)
+        except FileNotFoundError:
+            raise Stop("Homebrew is required in its standard location. See https://brew.sh/.") from None
         account = pwd.getpwuid(uid)
         temp = subprocess.check_output(
             ["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], env={}, cwd="/",
@@ -397,11 +400,17 @@ def brew(args, track=False):
         if not os.path.isabs(temp):
             raise Stop("Cannot locate the account temporary directory.")
         env = dict(TMPDIR=temp, HOME=account.pw_dir, USER=account.pw_name, LOGNAME=account.pw_name,
-                   PATH="/usr/bin:/bin:/usr/sbin:/sbin:" + prefix + "/bin",
-                   LC_ALL="en_US.UTF-8", HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ANALYTICS="1",
-                   HOMEBREW_NO_INSTALL_CLEANUP="1", HOMEBREW_NO_ENV_HINTS="1")
+                   PATH="/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL="en_US.UTF-8")
+        return binary, env
     except (OSError, RuntimeError, KeyError, subprocess.SubprocessError, UnicodeError):
         raise Stop("Cannot verify your account or Homebrew installation. Check access and ownership.") from None
+
+
+def brew(args, track=False):
+    binary, env = preflight()
+    env["PATH"] += ":" + str(binary.parent)
+    env.update(HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ANALYTICS="1",
+               HOMEBREW_NO_INSTALL_CLEANUP="1", HOMEBREW_NO_ENV_HINTS="1")
     try:
         installing = args[0] == "upgrade" and "--dry-run" not in args
         if track and installing:
@@ -429,13 +438,18 @@ def window_batch(keys, current, run, *, greedy=False):
         result = dict(key=key, status="Skipped", detail="Batch stopped before this item.")
         results.append(result)
         if stopped:
-            progress(key, "Skipped")
+            progress(key, "Skipped", detail=result["detail"])
             continue
         started = False
         try:
             progress(key, "Checking")
-            run(["upgrade", "--dry-run", *args])
-            # Earlier upgrades can change a dependency or remove it from the report.
+            blocked = None
+            try:
+                run(["upgrade", "--dry-run", *args])
+            except UpgradeFailure as error:
+                blocked = str(error)
+            # Even a rejected dry run can mean an earlier item updated this dependency.
+            # Keep the version check immediately before the actual upgrade.
             fresh = scan(run, greedy=greedy).get(key)
             if fresh is None:
                 result["detail"] = ("No longer listed as outdated. Homebrew may have updated "
@@ -443,6 +457,9 @@ def window_batch(keys, current, run, *, greedy=False):
                 continue
             if fresh != current[key]:
                 result["detail"] = "Version or eligibility changed. Review again."
+                continue
+            if blocked is not None:
+                result["detail"] = blocked
                 continue
             progress(key, "Installing")
             started = True
