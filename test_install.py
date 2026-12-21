@@ -1,5 +1,7 @@
 """Exercise the installer in a disposable home, without opening an app."""
 import shutil
+import signal
+import time
 from pathlib import Path
 import subprocess
 import tempfile
@@ -57,10 +59,45 @@ class InstallerTests(unittest.TestCase):
     def test_build_failure_leaves_no_staging_or_source_artifacts(self):
         builder = self.home / "build-app.sh"
         builder.write_text('#!/bin/sh\nmkdir -p "${1:-build}/unfinished"\nexit 42\n')
-        builder.chmod(0o700)
+        builder.chmod(0o644)
         self.apps.mkdir()
         with self.assertRaises(subprocess.CalledProcessError) as error:
             install.build_and_install(self.home, self.target, {"PATH": "/usr/bin:/bin"})
         self.assertEqual(error.exception.returncode, 42)
         self.assertFalse((self.home / "build").exists())
         self.assertEqual(list(self.apps.iterdir()), [])
+
+    def test_interrupted_build_cleans_up(self):
+        # Stub prerequisite checks and the build, keeping the real signal handlers.
+        script = """
+import runpy, subprocess
+from unittest.mock import patch
+run = subprocess.run
+def stub_tools(args, **kwargs):
+    if args[0] == '/usr/bin/xcrun':
+        return subprocess.CompletedProcess(args, 0)
+    return run(args, **kwargs)
+with patch('os.access', return_value=True), patch('subprocess.run', stub_tools):
+    runpy.run_path('install.py', run_name='__main__')
+"""
+        builder = self.home / "build-app.sh"
+        builder.write_text('#!/bin/zsh -f\nmkdir "$1/unfinished"\ntouch ready\nexec /bin/sleep 12\n')
+        builder.chmod(0o700)
+        marker = self.home / "ready"
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig), subprocess.Popen(
+                    ["/usr/bin/python3", "-I", "-B", "-c", script],
+                    cwd=self.home, env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+                    start_new_session=True, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE, text=True) as proc:
+                deadline = time.monotonic() + 5
+                while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                proc.send_signal(sig)
+                _, stderr = proc.communicate(timeout=6)
+                self.assertTrue(marker.exists(), stderr)
+                marker.unlink()
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("Installation interrupted", stderr)
+                self.assertNotIn("Traceback", stderr)
+                self.assertEqual(list(self.apps.iterdir()), [])

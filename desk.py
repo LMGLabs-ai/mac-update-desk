@@ -387,8 +387,13 @@ def window_batch(keys, current, run, *, greedy=False):
             progress(key, "Checking")
             run(["upgrade", "--dry-run", *args])
             # Earlier upgrades can change a dependency or remove it from the report.
-            if scan(run, greedy=greedy).get(key) != current[key]:
-                result["detail"] = "No longer listed or version changed. Review again."
+            fresh = scan(run, greedy=greedy).get(key)
+            if fresh is None:
+                result["detail"] = ("No longer listed as outdated. Homebrew may have updated "
+                                    "it as a dependency.")
+                continue
+            if fresh != current[key]:
+                result["detail"] = "Version or eligibility changed. Review again."
                 continue
             progress(key, "Installing")
             started = True
@@ -427,9 +432,10 @@ def window_request(request, run):
     greedy = request.get("includeSelfUpdating", False)
     if type(greedy) is not bool:
         raise Stop("Unknown window request.")
-    if request.get("action") == "scan" and not request.keys() - {"action", "includeSelfUpdating"}:
+    extra = request.keys() - {"action", "includeSelfUpdating"}
+    if request.get("action") == "scan" and not extra:
         return [item._asdict() for item in scan(run, greedy=greedy).values()]
-    if request.get("action") != "install":
+    if request.get("action") != "install" or extra - {"selection"}:
         raise Stop("Unknown window request.")
     selection = request.get("selection")
     if not isinstance(selection, list) or not selection:
@@ -459,12 +465,17 @@ def interrupt(signum, frame):
 if __name__ == "__main__":
     signal.signal(signal.SIGHUP, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
+    window = sys.argv[1:] == ["--window"]
     try:
-        if sys.argv[1:] == ["--window"]:
+        if window:
             window_main()
         else:
             print(main(sys.argv[1:], brew))
-    except Stop as error:
-        sys.exit(str(error))
-    except (KeyboardInterrupt, EOFError):
-        sys.exit("Interrupted. Check active installers and partial changes before retrying.")
+    except (Stop, KeyboardInterrupt, EOFError) as error:
+        message = (str(error) if isinstance(error, Stop) else
+                   "Interrupted. Check active installers and partial changes before retrying.")
+        if window:
+            # Only controlled messages cross the bridge. Runtime diagnostics stay on stderr.
+            print(json.dumps({"error": message}), flush=True)
+            sys.exit(1)
+        sys.exit(message)

@@ -15,14 +15,10 @@ Apple’s Command Line Tools or Xcode with Swift, Git and `/usr/bin/python3`
 (3.9 or newer). Use a native Terminal on Apple silicon. If GitHub requires
 sign-in, use an account with HTTPS access to this repository.
 
-Copy this **one line** into Terminal. It checks out the [pinned beta source](https://github.com/LMGLabs-ai/mac-update-desk/tree/c1d1ce4a473a805b4f15adeae04d1bb8237bcaf3)
-in a temporary directory, runs the installer, then cleans up that directory.
-
-```sh
-(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && git -C "$d" checkout -q --detach c1d1ce4a473a805b4f15adeae04d1bb8237bcaf3 && /usr/bin/python3 -I "$d/install.py")
-```
-
-Already have a reviewed checkout? Run `/usr/bin/python3 -I install.py` from its root.
+To install this exact source revision, review [the installer](install.py),
+[build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift)
+and [updater](desk.py). From the root of this checkout, run
+`/usr/bin/python3 -I install.py`.
 
 The installer builds **Update Desk.app** locally, verifies its ad hoc signature,
 and puts it in **~/Applications**. It doesn’t launch the app, run Homebrew,
@@ -70,11 +66,14 @@ Removing the app leaves packages managed by Homebrew in place.
 
 During a scan or update, the window stays open. Choose **Stop scan** or
 **Stop queue** to interrupt it. Confirm **Stop updates** only if needed.
-The current operation may leave partial changes. Previously completed
-updates stay installed. Check for running installers before rescanning.
+Stopping a queue may leave partial changes. Check for running installers
+before rescanning. Once the queue finishes, stopping the follow-up scan
+keeps your results and leaves completed updates in place.
 
 The progress bar counts processed items, including skips and failures.
-A blocked package can be skipped while the queue continues. A timeout or a
+If a package drops off the outdated list after an earlier update, Results
+marks it **Skipped**. Homebrew may have updated it as a dependency.
+A blocked package can also be skipped while the queue continues. A timeout or a
 failed safety check stops the remaining queue. If a command fails, check for
 partial changes before retrying. Some apps need an interactive installer or
 lack a required checksum.
@@ -144,13 +143,15 @@ From a local checkout, run the tests and build a standalone app.
 /usr/bin/python3 -I -B -W error -m unittest discover
 /bin/zsh -n 'Update Desk.command'
 /bin/zsh -n build-app.sh
-./build-app.sh
+/bin/zsh -f test-window.sh
+/bin/zsh -f build-app.sh
 ```
 
 The build prints the path to a new app inside `build/`. The tests use
 synthetic package data, disposable folders, and short-lived local processes
 to exercise download measurement, cancellation, timeouts and installer
-safeguards. They don’t upgrade packages.
+safeguards. The Swift test runs the window controller with a simulated
+updater. The tests don’t open the app or upgrade packages.
 
 For bug reports, include your macOS version, Mac architecture, Homebrew
 version, steps to reproduce and the message shown. Omit personal paths,

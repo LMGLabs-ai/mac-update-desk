@@ -1,10 +1,13 @@
 """Build a local, per-user copy of Update Desk. Never launch it or run brew."""
+from contextlib import suppress
 import os
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def require_empty_slot(target):
@@ -37,21 +40,56 @@ def main():
     print(f"Installed {target}\nOpen Update Desk from Finder to check for updates.")
 
 
+def build(source, tmp, env):
+    command = ["/bin/zsh", "-f", str(source / "build-app.sh"), tmp]
+    with subprocess.Popen(command, cwd=source, env=env, start_new_session=True,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        try:
+            output, _ = proc.communicate(timeout=600)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            # Stop compilers before removing the directory they are writing to.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+                time.sleep(0.5)
+            proc.poll()
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, command)
+        return Path(output.rstrip("\n"))
+
+
 def build_and_install(source, target, env):
     # Keep the entire build on the destination volume for an atomic move.
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".update-desk-") as tmp:
-        bundle = subprocess.check_output([str(source / "build-app.sh"), tmp], cwd=source,
-                                         env=env, text=True).rstrip("\n")
-        staged = Path(bundle)
-        if staged.name != target.name or staged.parent.parent != Path(tmp) or staged.is_symlink():
+        staged = build(source, tmp, env)
+        if (staged.name != target.name or staged.parent.parent != Path(tmp)
+                or staged.parent.is_symlink() or staged.is_symlink() or not staged.is_dir()):
             sys.exit("Unexpected build output. Installation stopped.")
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True)
         require_empty_slot(target)
         staged.rename(target)
 
 
+INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def interrupt(signum, frame):
+    # Let the first interruption unwind the build and staging directory.
+    for sig in INTERRUPTS:
+        signal.signal(sig, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    for sig in INTERRUPTS:
+        signal.signal(sig, interrupt)
     try:
         main()
+    except KeyboardInterrupt:
+        sys.exit("Installation interrupted. Check ~/Applications before retrying.")
+    except subprocess.TimeoutExpired:
+        sys.exit("Installation timed out. Check Apple’s Command Line Tools.")
     except (OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"Installation failed. {error}")

@@ -655,3 +655,37 @@ time.sleep(10)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
+
+    def test_window_rejects_extra_fields_before_any_command(self):
+        for action in ("scan", "install"):
+            request = {"action": action, "extra": True}
+            if action == "install":
+                request["selection"] = [{}]
+            with self.subTest(action=action), self.assertRaisesRegex(desk.Stop, "Unknown window request"):
+                desk.window_request(request, lambda _: self.fail("Unexpected Homebrew invocation"))
+
+    def test_window_error_is_structured_and_omits_user_data(self):
+        result = subprocess.run([sys.executable, "-I", "-B", desk.__file__, "--window"],
+                                input='{"action":"private-value"}', capture_output=True,
+                                text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), {"error": "Unknown window request."})
+        self.assertNotIn("private-value", result.stdout + result.stderr)
+
+    def test_dependency_disappears_during_parent_upgrade(self):
+        data = json.loads(report("parent"))
+        data["formulae"].extend(json.loads(report("dependency"))["formulae"])
+        upgraded = []
+
+        def run(args):
+            if args[0] == "outdated":
+                return json.dumps(data)
+            if "--dry-run" not in args:
+                upgraded.append(args[-1])
+                data["formulae"] = []
+
+        rows = desk.window_request({"action": "scan"}, run)
+        results = desk.window_request({"action": "install", "selection": rows}, run)
+        self.assertEqual(upgraded, ["parent"])
+        self.assertEqual(results[1]["status"], "Skipped")
+        self.assertIn("dependency", results[1]["detail"])

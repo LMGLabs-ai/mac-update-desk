@@ -8,15 +8,26 @@ struct Package: Codable, Identifiable {
     var app: Bool { key.hasPrefix("cask:") }
     var token: String { String(key.drop(while: { $0 != ":" }).dropFirst()) }
     var name: String {
-        let names = ["visual-studio-code": "Visual Studio Code", "vlc": "VLC",
+        let names = ["visual-studio-code": "Visual Studio Code", "vlc": "VLC", "iterm2": "iTerm",
                      "1password-cli": "1Password CLI", "gcloud-cli": "Google Cloud CLI",
                      "openclaw": "OpenClaw", "git": "Git", "node": "Node.js", "ffmpeg": "FFmpeg"]
         return names[token] ?? (app ? token.replacingOccurrences(of: "-", with: " ").capitalized : token)
     }
-    var icon: NSImage? {
-        guard app, !token.contains("/") else { return nil }
-        let path = "/Applications/\(name).app"
-        return FileManager.default.fileExists(atPath: path) ? NSWorkspace.shared.icon(forFile: path) : nil
+    // Snapshot icons once per scan. They never go back to the helper.
+    enum CodingKeys: String, CodingKey { case key, installed, target, reason, held }
+    var icon: NSImage?
+
+    @MainActor mutating func loadIcon() {
+        guard app, !token.contains("/") else { return }
+        let files = FileManager.default
+        for folder in [files.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
+                       URL(fileURLWithPath: "/Applications")] {
+            let path = folder.appendingPathComponent("\(name).app").path
+            if files.fileExists(atPath: path) {
+                icon = NSWorkspace.shared.icon(forFile: path)
+                return
+            }
+        }
     }
 }
 
@@ -85,6 +96,12 @@ struct WindowGuard: NSViewRepresentable {
 
 @MainActor
 final class Desk: ObservableObject {
+    private let script: URL?
+
+    init(script: URL? = Bundle.main.url(forResource: "desk", withExtension: "py")) {
+        self.script = script
+    }
+
     @Published var search = ""
     @Published var includeSelfUpdating = false
     @Published private(set) var stopping = false
@@ -104,8 +121,9 @@ final class Desk: ObservableObject {
         selected.removeAll()
         checked = nil
         stopTitle = queue.isEmpty ? "Scan stopped" : "Queue stopped"
-        error = queue.isEmpty ? "Choose Check again to retry." :
+        let message = queue.isEmpty ? "Choose Check again to retry." :
             "Some changes may be partial. Check active installers before scanning again."
+        error = [error, message].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     @Published var review: [Package] = []
@@ -139,6 +157,7 @@ final class Desk: ObservableObject {
             stopping = false
             confirmStop = false
             activity = ""
+            if installing && !outcomes.isEmpty { showingResults = true }
         }
         error = ""
         stopTitle = ""
@@ -157,11 +176,18 @@ final class Desk: ObservableObject {
                 }
                 self.error = (error as? Failure)?.message ?? "Couldn’t confirm the result. Check for partial changes."
             }
+            // The next helper only scans. Stopping it cannot interrupt a finished batch.
+            queue = []
+            events = [:]
+            rows = []
+            checked = nil
         }
         activity = installing ? "Refreshing update list…" : "Checking Homebrew…"
         do {
             let report = try await invoke(Request(action: "scan", selection: nil, includeSelfUpdating: includeSelfUpdating))
-            rows = try JSONDecoder().decode([Package].self, from: Data(report.utf8))
+            var packages = try JSONDecoder().decode([Package].self, from: Data(report.utf8))
+            for index in packages.indices { packages[index].loadIcon() }
+            rows = packages
             checked = Date()
         } catch {
             if stopping {
@@ -173,13 +199,13 @@ final class Desk: ObservableObject {
             let message = (error as? Failure)?.message ?? "Couldn’t read the Homebrew report."
             self.error = [self.error, message].filter { !$0.isEmpty }.joined(separator: " ")
         }
-        if installing && !outcomes.isEmpty { showingResults = true }
     }
 
+    struct HelperError: Decodable { let error: String }
     struct Failure: Error { let message: String }
 
     private func invoke(_ request: Request) async throws -> String {
-        guard let script = Bundle.main.url(forResource: "desk", withExtension: "py") else {
+        guard let script else {
             throw Failure(message: "The updater is missing. Rebuild Update Desk.")
         }
         let input = Pipe(), output = Pipe(), process = Process()
@@ -189,7 +215,7 @@ final class Desk: ObservableObject {
         process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "en_US.UTF-8"]
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = output
+        process.standardError = FileHandle.nullDevice
         let data = try JSONEncoder().encode(request)
         do { try process.run() } catch {
             throw Failure(message: "Couldn’t start Python. Check Apple’s Command Line Tools.")
@@ -227,9 +253,8 @@ final class Desk: ObservableObject {
         await Task.detached { process.waitUntilExit() }.value
         if stopping { throw CancellationError() }
         guard process.terminationStatus == 0 else {
-            let known = ["Homebrew", "Check ", "Cannot ", "Could not ", "Run as ", "Unexpected ",
-                         "Updates ", "The selection", "formula phase", "cask phase", "Interrupted."]
-            throw Failure(message: known.contains(where: { last.hasPrefix($0) }) ? last :
+            let failure = try? JSONDecoder().decode(HelperError.self, from: Data(last.utf8))
+            throw Failure(message: failure?.error ??
                 "Couldn’t complete this request. Check Homebrew and Apple’s Command Line Tools before retrying.")
         }
         if let readFailure { throw readFailure }
@@ -499,6 +524,7 @@ struct Dashboard: View {
     }
 }
 
+#if !WINDOW_TESTS
 @main
 struct UpdateDesk: App {
     @NSApplicationDelegateAdaptor(Lifecycle.self) var lifecycle
@@ -507,3 +533,4 @@ struct UpdateDesk: App {
         Window("Update Desk", id: "desk") { Dashboard(desk: desk) }.defaultSize(width: 740, height: 720)
     }
 }
+#endif

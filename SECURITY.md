@@ -42,11 +42,12 @@ machine paths or sensitive logs in public issues.
 
 ## Installation and updates
 
-Review the pinned source revision linked in the README before running it.
+Review the installer and build inputs in your chosen revision before running it.
 The one-line command removes its temporary checkout on shell exit. The
 installer builds with Apple’s tools inside a private temporary folder
 under `~/Applications`. It verifies the app’s ad hoc signature before
-moving it into place and removes build artifacts on normal exit or error.
+moving it into place. The installer cleans up after success, build errors
+and ordinary interruptions. A forced kill or power loss can leave files behind.
 This checks bundle integrity only. It does not authenticate a publisher or
 provide Apple notarization. The installer leaves existing copies in place
 and does not add any login items or automatic self-updates.
