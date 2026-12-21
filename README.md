@@ -1,18 +1,21 @@
 # Mac Update Desk — Homebrew GUI for macOS
 
-Find outdated Homebrew apps and developer tools, compare versions, and
-choose what to upgrade. Mac Update Desk is a native SwiftUI app with a
-command-line interface for reports and repeatable updates.
+See which Homebrew apps and developer tools are out of date. Review pinned
+dependencies before you upgrade and see a separate result for every item.
+Use the native SwiftUI window or the included command-line tools.
 
-**Beta 0.3.3 (build 11)** · macOS 13+ · [MIT license](LICENSE)
+**Beta 0.3.3 (build 11)** · macOS 13+ · Free · [MIT license](LICENSE)
 
-[Install](#install) · [First run](#first-run) · [Pinned dependencies](#resolve-dependencies) · [Update queue](#what-the-queue-shows) · [Terminal](#terminal-launcher) · [Security](SECURITY.md)
+[Install on Mac](#install) · [Watch the 20-second demo](https://lmglabs-ai.github.io/mac-update-desk/) · [First run](#first-run) · [Terminal](#terminal-launcher) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
 <p align="center">
-  <img src="docs/images/overview.png" width="680" alt="Mac Update Desk showing installed and available versions for Homebrew apps and tools, with a pinned package listed separately">
+  <a href="https://lmglabs-ai.github.io/mac-update-desk/#guide">
+    <img src="docs/images/demo.gif" width="720" alt="Mac Update Desk walkthrough with sample data showing selection, a shared pinned dependency and individual update progress">
+  </a>
 </p>
 
-*The screenshots use sample packages and versions.*
+[View the full-size window](docs/images/overview.png) or [try the interactive example](https://lmglabs-ai.github.io/mac-update-desk/#guide) without installing anything.
+If the project helps you, star it on GitHub or [tell us what to improve](CONTRIBUTING.md).
 
 ## What can I update?
 
@@ -38,18 +41,6 @@ Use Homebrew 5.1.14 or newer for cask updates.
 The installer builds **Update Desk.app** locally in **~/Applications**.
 The build is ad hoc signed and has no Apple notarization. Keep macOS
 protections enabled. Read the [security notes](SECURITY.md) before installing.
-
-Review the [pinned source](https://github.com/LMGLabs-ai/mac-update-desk/tree/64e539905d8c4830c6a816e9036b349976f73b2b)
-before pasting this **one line** into Terminal (zsh or bash). It checks out that revision
-in a temporary folder, runs its installer and removes the checkout on exit.
-It clears custom SDK and toolchain settings inside the command so Apple’s
-Git and Python launchers can find the default developer tools.
-The pinned README contains local instructions only. The app and installer
-are identical in both revisions.
-
-```sh
-(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach 64e539905d8c4830c6a816e9036b349976f73b2b && /usr/bin/python3 -I "$d/install.py")
-```
 
 To install from a local checkout, review [the installer](install.py),
 [build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift),
@@ -313,7 +304,7 @@ If a step fails, inspect Homebrew before retrying. Changes may be partial.
 
 ## Beta feedback
 
-[Report a bug](https://github.com/LMGLabs-ai/mac-update-desk/issues/new) with
+[Report a bug](https://github.com/LMGLabs-ai/mac-update-desk/issues/new/choose) with
 your Update Desk version, macOS version, Mac chip, steps and the message you
 saw. Omit account details, paths, package inventories and raw logs. For
 security concerns, use the [private reporting instructions](SECURITY.md#reporting-security-concerns).
@@ -339,6 +330,9 @@ updater. The tests don’t open the app or upgrade packages.
 ### Preparing a release
 
 Update the version and build number in `build-app.sh` and this README.
+Check the website release, requirements and copyable command separately.
+The site links to the source pin from the signed beta README. Keep the
+previous site version until its replacement is published and verified.
 Remove the previous pinned-source link and one-line command. Keep the
 same version, build number and beta label in both revisions.
 Commit the tested source with local installation steps only. In a second

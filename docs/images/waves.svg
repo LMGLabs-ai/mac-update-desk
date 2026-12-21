@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 800" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="air" x2=".7" y2="1">
+      <stop stop-color="#fff"/><stop offset=".58" stop-color="#e7f5ff"/><stop offset="1" stop-color="#b3dcff"/>
+    </linearGradient>
+    <linearGradient id="ridge" x2="1" y2=".4">
+      <stop stop-color="#c2f1ff"/><stop offset=".52" stop-color="#69c8fe"/><stop offset="1" stop-color="#435bf9"/>
+    </linearGradient>
+    <linearGradient id="sea" x1=".3" y1="1" x2="1" y2=".1">
+      <stop stop-color="#285aff"/><stop offset=".49" stop-color="#448cff"/><stop offset="1" stop-color="#54ebff"/>
+    </linearGradient>
+    <linearGradient id="tide" x2="1" y2=".1">
+      <stop stop-color="#5ecaff"/><stop offset=".45" stop-color="#1068ec"/><stop offset=".85" stop-color="#3943c6"/><stop offset="1" stop-color="#6f60ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#air)" d="M0 0H1600V800H0Z"/>
+  <path fill="#fff" opacity=".54" d="M0 0H1600C1106 82 1049 871 0 575Z"/>
+  <path fill="url(#ridge)" opacity=".4" d="M0 672C734 966 1108 64 1600 75V800H0Z"/>
+  <path fill="url(#ridge)" d="M0 696C844 1078 1042 48 1600 202V800H0Z"/>
+  <path fill="url(#sea)" d="M0 797C853 994 1001 247 1600 298V800H0Z"/>
+  <path fill="url(#tide)" d="M0 741C592 955 1064 619 1600 463V800H0Z"/>
+  <path fill="#002ca6" opacity=".25" d="M0 800C613 690 1158 911 1600 610V800Z"/>
+  <path fill="none" stroke="#fff" stroke-opacity=".35" d="M0 698C735 1055 1099 23 1600 202M0 750C600 974 1079 652 1600 510"/>
+</svg>

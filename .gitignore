@@ -25,3 +25,17 @@
 !/docs/images/review.png
 !/docs/images/queue.png
 !/docs/images/social.png
+!/docs/.nojekyll
+!/docs/index.html
+!/docs/site.css
+!/docs/site.js
+!/docs/images/icon.png
+!/docs/images/waves.svg
+!/docs/images/demo.mp4
+!/docs/images/demo.gif
+!/CONTRIBUTING.md
+!/ROADMAP.md
+!/.github/
+!/.github/ISSUE_TEMPLATE/
+!/.github/ISSUE_TEMPLATE/bug.yml
+!/.github/ISSUE_TEMPLATE/config.yml

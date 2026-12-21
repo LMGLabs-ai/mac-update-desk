@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a reproducible problem with Mac Update Desk.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reports here are public. Omit account details, paths, package inventories and raw logs.
+        [Report security concerns privately](https://github.com/LMGLabs-ai/mac-update-desk/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Update Desk and macOS versions
+      placeholder: e.g. 0.3.3 beta, macOS 26
+    validations:
+      required: true
+  - type: dropdown
+    id: chip
+    attributes:
+      label: Mac processor
+      options:
+        - Apple silicon
+        - Intel
+        - Unsure
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What steps led to the problem?
+      description: Include the button or command you used. No need to run an upgrade again.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What did you expect and what happened?
+      description: Include a short, redacted error message if available.
+    validations:
+      required: true

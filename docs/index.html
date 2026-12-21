@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f6faff">
+  <title>Mac Update Desk • A native Homebrew GUI for macOS</title>
+  <meta name="description" content="See outdated Homebrew apps and tools, review pinned dependencies, and verify each upgrade in a native Mac window. Free and open source for macOS 13 and later.">
+  <link rel="canonical" href="https://lmglabs-ai.github.io/mac-update-desk/">
+  <meta property="og:title" content="Mac Update Desk • A native Homebrew GUI for macOS">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://lmglabs-ai.github.io/mac-update-desk/">
+  <meta property="og:image" content="https://lmglabs-ai.github.io/mac-update-desk/images/social.png">
+  <meta property="og:image:alt" content="Mac Update Desk comparing installed and available versions in a Mac window">
+  <meta property="og:description" content="Find outdated apps and developer tools, review what else might change, and verify each Homebrew upgrade.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="images/icon.png">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+  <symbol id="star" viewBox="0 0 24 24"><path d="m12 2.5 2.93 6 6.57.95-4.75 4.64 1.12 6.55L12 17.55l-5.87 3.09 1.12-6.55L2.5 9.45l6.57-.95z"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path stroke="none" fill="currentColor" d="M10 7.7v8.6l7-4.3z"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1"/></symbol>
+</svg>
+<div class="desktop" id="top">
+  <header class="wrap">
+    <a class="brand" href="#top"><img src="images/icon.png" width="44" height="44" alt="">Mac Update Desk</a>
+    <nav aria-label="Main">
+      <a href="#guide">How it works</a><a href="#install">Install</a><a href="#faq">FAQ</a>
+    </nav>
+    <a class="star" href="https://github.com/LMGLabs-ai/mac-update-desk"><svg aria-hidden="true"><use href="#star"/></svg>Star on GitHub</a>
+  </header>
+  <div class="hero wrap">
+    <div class="pitch">
+      <h1>Homebrew<br>updates in<br> plain sight.</h1>
+      <p>See which Mac apps and tools are outdated, review shared dependencies and verify each upgrade in one native window.</p>
+      <div class="actions">
+        <a class="primary" href="#install"><svg aria-hidden="true"><use href="#down"/></svg>Install on Mac</a>
+        <button id="play-demo" hidden><svg aria-hidden="true"><use href="#play"/></svg>Watch the demo</button>
+      </div>
+      <p class="fine">Free and open source &nbsp;·&nbsp; macOS 13+ &nbsp;·&nbsp; Beta 0.3.3</p>
+    </div>
+    <figure class="window">
+      <img src="images/overview.png" width="1760" height="1572" alt="Sample Mac Update Desk window with iTerm, Git and yt-dlp selected, Visual Studio Code unchecked and Node.js locked." fetchpriority="high">
+    </figure>
+  </div>
+</div>
+<main>
+<section id="guide" class="wrap section">
+  <div class="guide-text">
+    <h2>Two updates.<br>One shared dependency.</h2>
+    <p>What happens when two tools need a newer version of something you pinned? Walk through an example with sample data.</p>
+    <div id="steps">
+      <button data-screen="overview" aria-pressed="false" aria-controls="walk">Select apps and tools</button>
+      <p hidden>Compare installed and available versions. Search for one package or select all eligible updates. Locked items stay separate.</p>
+      <button data-screen="review" aria-pressed="true" aria-controls="walk">Review what else changes</button>
+      <p>Here, yt-dlp and summarize both need a newer Deno. Skip them to keep the pin, or update and re-lock Deno at the new version. Re-locking won’t restore the old version.</p>
+      <button data-screen="queue" aria-pressed="false" aria-controls="walk">Verify each result</button>
+      <p hidden>Watch one item install at a time. Download speeds are estimates. A final check shows which upgrades finished and which need attention.</p>
+    </div>
+  </div>
+  <div id="walk">
+    <img hidden src="images/overview.png" alt="Example update list with selected developer tools and one pinned package" loading="lazy">
+    <img src="images/review.png" alt="Dependency review showing two tools that require Deno and the choices to re-lock, leave unlocked or skip" loading="lazy">
+    <img hidden src="images/queue.png" alt="Sample queue showing Git awaiting verification and yt-dlp downloading while two apps wait" loading="lazy">
+  </div>
+</section>
+<section id="install">
+  <div class="wrap section split">
+    <div>
+      <h2>Install on your Mac</h2>
+      <p>Build the free beta locally. You’ll need macOS 13 or later, <a href="https://brew.sh/">Homebrew</a> under your account, and Apple’s Command Line Tools or Xcode.</p>
+      <p class="detail">Use native Terminal on Apple silicon. Cask updates require Homebrew 5.1.14 or newer. This build is ad hoc signed and isn’t notarized by Apple.</p>
+    </div>
+    <div class="install-tools">
+      <p>Review the <a href="https://github.com/LMGLabs-ai/mac-update-desk/tree/64e539905d8c4830c6a816e9036b349976f73b2b">pinned source</a> and <a href="https://github.com/LMGLabs-ai/mac-update-desk/blob/main/SECURITY.md">security notes</a>. Paste this one line into Terminal and press Return.</p>
+      <div class="terminal">
+        <div><span>Terminal</span><button hidden id="copy-btn"><svg aria-hidden="true"><use href="#copy"/></svg>Copy command</button></div>
+        <pre tabindex="0"><code id="command">(d=$(/usr/bin/mktemp -d) &amp;&amp; trap '/bin/rm -rf -- "$d"' EXIT &amp;&amp; trap 'exit 130' INT &amp;&amp; trap 'exit 143' TERM &amp;&amp; trap 'exit 129' HUP &amp;&amp; unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC &amp;&amp; /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" &amp;&amp; /usr/bin/git -C "$d" checkout -q --detach 64e539905d8c4830c6a816e9036b349976f73b2b &amp;&amp; /usr/bin/python3 -I "$d/install.py")</code></pre>
+      </div>
+      <span role="status" id="message"></span>
+      <p>Open <strong>Update Desk</strong> in <code>~/Applications</code>. Installing the app doesn’t upgrade your packages.</p>
+      <p class="detail">Already installed? Choose Update Desk → Check for Updates… in the menu bar.</p>
+    </div>
+  </div>
+</section>
+<section class="wrap section split" id="faq">
+  <div><h2>Common questions</h2><p><a href="https://github.com/LMGLabs-ai/mac-update-desk#first-run">Read the first-run guide</a></p></div>
+  <div>
+    <details><summary>Does it update macOS or App Store apps?</summary><p>It covers Homebrew formulae and casks. Use Software Update for macOS and the App Store for purchases made there.</p></details>
+    <details><summary>Can I try it without upgrading anything?</summary><p>Yes. Scan, select a tool, open Review updates and cancel before installing. To refresh Homebrew’s package information, run <code>brew update</code> first. That can update Homebrew and its taps.</p></details>
+    <details><summary>Will it change a pin automatically?</summary><p>Unlocking requires your choice in the app. Choose Skip Blocked Updates if you’re unsure why something was pinned. Other projects may depend on that version.</p></details>
+    <details><summary>Which Macs have been tested?</summary><p>We’ve tested the beta on an Apple silicon Mac mini. Intel Macs and macOS 13–15 still need real-world testing. See the <a href="https://github.com/LMGLabs-ai/mac-update-desk#install">compatibility notes</a> before installing.</p></details>
+    <details><summary>Can I use Terminal instead?</summary><p>Yes. The included CLI supports reports, selected upgrades and repeatable updates for named formulae. <a href="https://github.com/LMGLabs-ai/mac-update-desk#terminal-launcher">See the commands</a>.</p></details>
+  </div>
+</section>
+</main>
+<footer class="wrap">
+  <a class="brand" href="#top"><img src="images/icon.png" width="36" height="36" alt="">Mac Update Desk</a>
+  <a href="https://github.com/LMGLabs-ai/mac-update-desk">GitHub</a><a href="https://github.com/LMGLabs-ai/mac-update-desk/issues/new/choose">Report a bug</a><a href="https://github.com/LMGLabs-ai/mac-update-desk/blob/main/LICENSE">MIT license</a>
+</footer>
+<dialog aria-label="Mac Update Desk demo">
+  <form method="dialog"><button aria-label="Close demo">Close ✕</button></form>
+  <video controls playsinline preload="none" aria-label="Silent walkthrough using sample packages" src="images/demo.mp4"></video>
+  <a href="#guide">Read the walkthrough</a>
+</dialog>
+</body>
+</html>
