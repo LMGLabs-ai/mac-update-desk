@@ -4,9 +4,22 @@
 Compare installed and available versions, then follow each update through the queue.
 You can also run a report or update an explicit list from Terminal.
 
-**Beta 0.2.5 (build 7)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
+**Beta 0.3.3 (build 11)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
 
 [Install](#install) · [Update Desk updates](#updating-update-desk) · [Try it safely](#first-run) · [Terminal](#terminal-launcher) · [Security](SECURITY.md) · [Development](#development)
+
+## Trying the beta
+
+Start with a scan and **Review updates**. You can cancel before installing
+anything. To try an upgrade, choose one noncritical tool first. Homebrew
+can also change dependencies, and Update Desk cannot roll back those changes.
+
+This beta adds a dependency review for tools blocked by locked packages,
+download progress for shared dependencies and a refreshed Mac window.
+Please [report bugs](https://github.com/LMGLabs-ai/mac-update-desk/issues/new)
+with the app version, macOS version, Mac chip and steps to reproduce.
+Leave out package lists, private paths and logs. Use [private reporting](SECURITY.md#reporting-security-concerns)
+for security concerns.
 
 ## Install
 
@@ -16,7 +29,15 @@ Apple’s Command Line Tools or Xcode with Swift, Git and `/usr/bin/python3`
 If you see a Rosetta warning, quit Terminal, clear **Open using Rosetta**
 in Finder’s Get Info window for Terminal if available, then reopen it.
 
-This beta has been tested on Apple silicon. Intel support is unverified.
+The Apple silicon build targets standard ARM64 on macOS 13 or newer.
+Testing used an M4 Mac mini. Other Apple silicon models and Intel Macs
+have not been tested individually. This is a Mac app. iPhone and iPad
+aren’t supported.
+
+The action bar uses Liquid Glass when built with a compatible Swift 6.2+
+toolchain and macOS 26 SDK and run on macOS 26 or later. Older systems
+use standard materials. Reduce Transparency or Increase Contrast switches
+the bar to an opaque background.
 
 Use Homebrew 5.1.14 or newer for app updates. If the outdated report omits
 an app’s pin status, Update Desk checks Homebrew’s pinned app list.
@@ -31,18 +52,6 @@ for GitHub CLI or Git Credential Manager. With GitHub CLI, run `gh auth login`,
 choose HTTPS and allow Git to use your sign-in. Keep passwords and tokens
 out of the install command. If you prefer, download the reviewed source ZIP
 while signed in, extract it and use the local instructions below.
-
-Review the [pinned source](https://github.com/LMGLabs-ai/mac-update-desk/tree/ca87e1c0c7934c3912b8812b598ea3b305017001)
-before pasting this **one line** into Terminal (zsh or bash). It checks out that revision
-in a temporary folder, runs its installer and removes the checkout on exit.
-It clears custom SDK and toolchain settings inside the command so Apple’s
-Git and Python launchers can find the default developer tools.
-The pinned README contains local instructions only. The app and installer
-are identical in both revisions.
-
-```sh
-(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach ca87e1c0c7934c3912b8812b598ea3b305017001 && /usr/bin/python3 -I "$d/install.py")
-```
 
 To install from a local checkout, review [the installer](install.py),
 [build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift),
@@ -78,15 +87,19 @@ Removing the app leaves packages managed by Homebrew in place.
 
 ## Updating Update Desk
 
-1. Open the copy in **~/Applications**. Choose **Check for Updates…** in
-   the window or the Update Desk menu. **Check again** refreshes the list
-   of Homebrew packages separately.
+1. Open the copy in **~/Applications**. Choose **Check app version…** at
+   the bottom of the list or **Check for Updates…** in the Update Desk menu.
+   Choose **Cancel** or press Escape to stop the check and keep your selection.
+   **Check Again** (⌘R) rescans Homebrew packages and clears your selections.
 2. Read the signed release notes, compare the versions and, if you like,
    follow **Review source on GitHub**. Choose **Not now** to leave the
    installed copy unchanged.
 3. **Install and Restart** verifies the release again, builds it locally,
    keeps the previous copy and reopens Update Desk. No Homebrew packages
-   are upgraded. Keep the window open while it builds.
+   are upgraded. Once installation starts, you can’t cancel it.
+   Keep the window open while it builds. If the new copy
+   can’t launch, choose **Quit Update Desk** and reopen it from
+   **~/Applications** before checking packages again.
 
 App checks are manual and need GitHub access over HTTPS. For a private
 repository, configure Git sign-in as described above. Beta builds can
@@ -103,49 +116,85 @@ to the Trash once you are satisfied with the new version.
 
 1. Open **Update Desk** from Spotlight or Finder. The first scan lists only
    Homebrew packages. App Store apps, macOS updates and other software
-   managers are outside its scope. **Check again** uses local metadata.
+   managers are outside its scope. **Check Again** uses local metadata.
    Update Desk disables automatic Homebrew refreshes. To get newer package
    information, run `brew update` in Terminal first. This can change Homebrew
    and its taps.
-2. Search for a package, or choose **Select All** to include every eligible
-   app and developer tool. With a search active, **Select Visible** adds
-   matching items and keeps earlier selections. **Why?** explains locked rows.
+2. Press ⌘F to search or choose **Select All** to include every eligible
+   app and developer tool. **Select Visible** adds matching items and keeps
+   earlier selections. The bottom bar counts selected updates hidden by
+   search. Press Escape in the search field to clear it. **Why?** explains
+   locked rows.
    The window uses Homebrew’s standard scan by default. To see additional
-   apps, enable **Include apps that may update themselves**. This clears
+   apps, enable **Include self-updating apps**. This clears
    the selection and rescans. In this mode only tools can be selected in
    bulk. Compare each app’s version on disk before selecting it individually.
-3. Choose **Review updates**. Check the full list, including any selections
-   hidden by search. **Cancel** here to test the interface without installing.
+3. Choose **Review updates**. **Cancel review** stops the dependency check.
+   Once the list appears, check all selections, including any hidden by
+   search. Choose **Cancel** to leave without installing.
 4. To try a real update, start with one familiar package. Save your work,
-   close affected apps and choose **Install updates**. Homebrew can change
+   close affected apps and choose **Install updates** or review the dependency
+   options below. Homebrew can change
    dependencies and run installers. Read the [trust boundaries](SECURITY.md)
    before proceeding.
+
+### Resolve dependencies
+
+**Review updates** checks selected tools with a Homebrew dry run. If a tool
+needs a newer version of a locked dependency, the sheet shows the installed
+and available versions, the tools requesting the change and other installed
+packages Homebrew says use it. Projects and services outside Homebrew may
+also depend on these versions. If you're unsure why a tool is locked, skip it.
+
+- **Update & Re-lock** updates the listed dependencies once, verifies their
+  active versions, locks them at the new versions and retries your selection.
+- **Keep Unlocked** updates them and leaves them unlocked for future updates
+  only if the entire queue is verified as updated.
+- **Skip Blocked Updates** leaves the locks in place and processes other
+  selected items. **Cancel** closes the review without starting the queue.
+
+A pin prevents Homebrew from upgrading a package. Restoring it locks the
+currently installed version. It does **not** roll back a version change.
+If the queue is interrupted, let active installers finish and choose
+**Check Again**. The next window scan retries unfinished pin recovery.
+Avoid concurrent Homebrew work until that finishes.
+
+Only verified, linked Homebrew core formulae qualify for unlocking. If
+Homebrew keeps older copies, Update Desk reviews the active linked version
+and checks it again before upgrading. Other blockers stay subject to the
+normal per-item checks. Terminal commands and unattended updates never
+unlock dependencies.
 
 ### What the queue shows
 
 If a selected version changes before the queue starts, Update Desk shows
-**No updates started**. Choose **Check again** and review the new versions.
+**No updates started**. Choose **Check Again** and review the new versions.
 
 | Stage | What happens |
 | --- | --- |
+| Resolving dependencies | The queue shows the dependency name, stage and estimated download speed when available. Selected items stay queued until their own checks begin. |
 | Checking | After a full selection check, each item gets a dry run and a targeted version check. Tools run before apps. |
 | Downloading and installing | One item runs at a time. Speed estimates include dependencies. Cached or short downloads may finish between samples. |
 | Awaiting verification | The upgrade command finished. One final scan verifies the results and refreshes the list. |
-| Results | **Last batch** shows updated, skipped, failed, interrupted and unverified items until you close the window. |
+| Results | **Last update** keeps the last batch’s results and any error, even after a new scan. |
 
 During a scan or update, the window stays open. Choose **Stop scan** or
 **Stop queue** to interrupt it. Confirm **Stop updates** only if needed.
-Stopping a queue may leave partial changes. **Last batch** keeps the reason
+Stopping a queue may leave partial changes. **Last update** keeps the reason
 for earlier failures. It marks unfinished work **Interrupted**, items still
 awaiting a check **Unverified**, and items that never started **Skipped**.
 If the updater exits unexpectedly, times out or fails a safety check,
 the window keeps each item’s last known state and stops automatic checks.
-Check for running installers and partial changes before choosing **Check again**.
+Check for running installers and partial changes before choosing **Check Again**.
 Stopping during final verification leaves pending items **Unverified**.
 
 The progress bar counts processed items, including skips and failures.
-If a package drops off the outdated list after an earlier update, Results
-marks it **Skipped**. Homebrew may have updated it as a dependency.
+Homebrew can update a selected tool while updating its locked dependencies.
+Update Desk checks the linked version and confirms the tool is no longer
+outdated. For a keg-only tool that Homebrew leaves unlinked, the exact
+requested version must be installed and the final scan must agree.
+This exception never authorizes unlocking a dependency. Other packages that disappear
+from the outdated list before their turn are marked **Skipped**.
 A blocked package can also be skipped while the queue continues. A timeout or a
 failed safety check stops the remaining queue. If a command fails, check for
 partial changes before retrying. Some apps need an interactive installer or

@@ -1,5 +1,6 @@
 """Review and apply selected Homebrew updates on macOS."""
 import argparse
+import fcntl
 import grp
 import json
 import os
@@ -10,8 +11,9 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -22,16 +24,24 @@ class Stop(Exception):
 
 class Update(NamedTuple):
     key: str
-    installed: str
+    versions: tuple[str, ...]
     target: str
     held: bool
     reason: str
+
+    @property
+    def installed(self):
+        return ", ".join(self.versions)
+
+    def window_row(self):
+        return dict(key=self.key, installed=self.installed, target=self.target, held=self.held, reason=self.reason)
 
     def label(self):
         return f"{self.key}  {self.installed} → {self.target}" + (f"  [review only] {self.reason}" if self.held else "")
 
 
 TOKEN = r"[a-z0-9][a-z0-9+_.@-]*"
+PIN_REASON = "Homebrew has pinned this version to prevent automatic changes."
 REPORT_NAME = re.compile(rf"(?:{TOKEN}/{TOKEN}/)?{TOKEN}", re.ASCII | re.I)
 
 
@@ -86,7 +96,7 @@ def scan(run, *, greedy=True, only=None):
                 if key in updates:
                     raise ValueError
                 if any(not v.isascii() or len(v) > 200 for v in versions + [target]):
-                    updates[key] = Update(key, "Unknown", "Unknown", True,
+                    updates[key] = Update(key, ("Unknown",), "Unknown", True,
                                           "Unusual version format. Check this item in Homebrew.")
                     continue
                 unstable = any(v.upper().startswith("HEAD") or " " in v or v.lower() == "latest"
@@ -94,13 +104,13 @@ def scan(run, *, greedy=True, only=None):
                 reason = ""
                 if "pinned" not in row and missing_pins is None:
                     reason = "App pin status unavailable. Run brew update and check again with Homebrew 5.1.14 or newer."
-                elif pinned:
-                    reason = "Homebrew has pinned this version to prevent automatic changes."
-                elif not re.fullmatch(TOKEN, name):
-                    reason = "This package uses a custom source or name. Review it in Homebrew."
                 elif unstable or target in versions:
                     reason = "The new version is ambiguous or already installed. Check it in Homebrew."
-                updates[key] = Update(key, ", ".join(versions), target, bool(reason), reason)
+                elif pinned:
+                    reason = PIN_REASON
+                elif not re.fullmatch(TOKEN, name):
+                    reason = "This package uses a custom source or name. Review it in Homebrew."
+                updates[key] = Update(key, tuple(versions), target, bool(reason), reason)
         return updates
     except (KeyError, ValueError, TypeError, RecursionError):
         raise Stop("Unexpected Homebrew report. Check brew outdated manually.") from None
@@ -261,8 +271,9 @@ def stop_group(proc):
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGTERM)
             time.sleep(2)
-            # Reap a finished leader before signalling survivors on macOS.
-            proc.poll()
+        # A dead leader can cause EPERM on macOS. Reap it before retrying survivors.
+        proc.poll()
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
     finally:
         try:
@@ -275,6 +286,16 @@ def stop_group(proc):
 
 class UpgradeFailure(Stop):
     """A single Homebrew command failed with an ordinary nonzero status."""
+
+    @classmethod
+    def from_output(cls, stderr, code, name):
+        failure = cls(upgrade_reason(stderr, code))
+        # Only the named formula's own diagnostic can propose a dependency.
+        pattern = (r"^Error: You must `brew unpin (" + TOKEN + r"(?: " + TOKEN + r")*)` as installing "
+                   + re.escape(name) + r" requires the latest version of pinned dependencies\.$")
+        matches = re.findall(pattern, stderr, re.M)
+        failure.blockers = matches[0].split() if len(matches) == 1 else []
+        return failure
 
 
 def upgrade_reason(stderr, code):
@@ -311,7 +332,9 @@ def upgrade_reason(stderr, code):
 
 
 def progress(key, stage, rate=None, *, detail=""):
-    event = dict(key=key, stage=stage)
+    event = dict(stage=stage)
+    if key is not None:
+        event["key"] = key
     if detail:
         event["detail"] = detail
     if rate:
@@ -394,7 +417,7 @@ def monitor(proc, timeout, key):
 
 
 def execute(command, env, timeout, key=None):
-    output = subprocess.PIPE if command[1] in ("outdated", "--version", "list") else subprocess.DEVNULL
+    output = subprocess.PIPE if command[1] in ("outdated", "--version", "list", "uses", "info") else subprocess.DEVNULL
     diagnostic = subprocess.PIPE if command[1] == "upgrade" else subprocess.DEVNULL
     proc = subprocess.Popen(command, env=env, cwd="/", start_new_session=True,
                             stdin=subprocess.DEVNULL, stderr=diagnostic,
@@ -425,7 +448,7 @@ def execute(command, env, timeout, key=None):
             raise Stop("Could not verify the selected Homebrew package.") from None
     if proc.returncode:
         if command[1] == "upgrade" and proc.returncode > 0:
-            raise UpgradeFailure(upgrade_reason(stderr or "", proc.returncode))
+            raise UpgradeFailure.from_output(stderr or "", proc.returncode, command[-1])
         raise Stop(f"Homebrew {command[1]} failed (exit {proc.returncode}). Check Homebrew before retrying.")
     return stdout
 
@@ -484,7 +507,7 @@ def brew(args, track=False):
         raise Stop(f"Homebrew {args[0]} failed. Check active installers before retrying.") from None
 
 
-def window_batch(keys, current, run, *, greedy=False):
+def window_batch(keys, current, run, *, greedy=False, skip=(), resolved=()):
     if len(set(keys)) != len(keys) or any(current[key].held for key in keys):
         raise Stop("Choose distinct eligible updates.")
     results = []
@@ -498,6 +521,10 @@ def window_batch(keys, current, run, *, greedy=False):
         args = [*flags, "--", name]
         result = dict(key=key, status="Skipped", detail="Batch stopped before this item.")
         results.append(result)
+        if key in skip:
+            result["detail"] = "Skipped by choice. Dependency pins left unchanged."
+            progress(key, "Skipped", detail=result["detail"])
+            continue
         if stop_reason:
             progress(key, "Skipped", detail=result["detail"])
             continue
@@ -513,6 +540,14 @@ def window_batch(keys, current, run, *, greedy=False):
             # Keep the version check immediately before the actual upgrade.
             fresh = scan(run, greedy=greedy, only=key).get(key)
             if fresh is None:
+                if key in resolved:
+                    # Updating a runtime can upgrade its dependents before their turns.
+                    target = current[key].target
+                    if installed_version(run, name, keg_only_target=target) == target:
+                        result.update(status="Pending", detail="Verified the selected version after a dependency update.")
+                    else:
+                        result.update(status="Unverified", detail="Could not confirm the selected version after a dependency update.")
+                    continue
                 result["detail"] = ("No longer listed as outdated. Homebrew may have updated "
                                     "it as a dependency.")
                 continue
@@ -556,13 +591,219 @@ def window_batch(keys, current, run, *, greedy=False):
         elif result["key"] in remaining:
             result.update(status="Unverified", detail="Still reported outdated. Check again.")
         else:
-            result.update(status="Updated", detail="No longer reported outdated by Homebrew.")
+            result.update(status="Updated", detail=result["detail"] or "No longer reported outdated by Homebrew.")
         progress(result["key"], result["status"], detail=result["detail"])
-    inventory = None if remaining is None else [item._asdict() for item in remaining.values()]
+    inventory = None if remaining is None else [item.window_row() for item in remaining.values()]
     return dict(results=results, inventory=inventory, error=stop_reason)
 
 
-def window_request(request, run):
+def package_names(output):
+    names = output.splitlines()
+    if not all(REPORT_NAME.fullmatch(name) for name in names):
+        raise Stop("Could not verify the Homebrew package list.")
+    return set(names)
+
+
+def formula_pins(run):
+    return package_names(run(["list", "--formula", "--pinned"]))
+
+
+def dependency_review(keys, current, run):
+    required = {}
+    for key in keys:
+        if key.startswith("formula:"):
+            try:
+                run(["upgrade", "--dry-run", "--formula", "--", key.split(":")[1]])
+            except UpgradeFailure as error:
+                for name in getattr(error, "blockers", []):
+                    required.setdefault(name, set()).add(key)
+    if not required:
+        return []
+    pins = formula_pins(run)
+    plan = []
+    for name, parents in sorted(required.items()):
+        item = current.get("formula:" + name)
+        if name not in pins or not item or not item.held or item.reason != PIN_REASON:
+            continue
+        active = installed_version(run, name)
+        if active not in item.versions:
+            continue
+        affected = package_names(run(["uses", "--installed", "--recursive", "--", name]))
+        if not all(key.split(":")[1] in affected for key in parents):
+            continue
+        plan.append(dict(name=name, installed=active, target=item.target,
+                         affected=sorted(affected), requiredBy=sorted(parents)))
+    # Never unlock only some of a tool's blockers. Other fully verified tools
+    # can still use a shared dependency.
+    excluded = required.keys() - {item["name"] for item in plan}
+    unsupported = {key for name in excluded for key in required[name]}
+    for item in plan:
+        item["requiredBy"] = sorted(set(item["requiredBy"]) - unsupported)
+    return [item for item in plan if item["requiredBy"]]
+
+
+def installed_version(run, name, *, keg_only_target=None):
+    raw = run(["info", "--json=v2", "--formula", "--", name])
+    try:
+        formula, = json.loads(raw)["formulae"]
+        version = formula["linked_keg"]
+        if formula["name"] != name or formula["tap"] != "homebrew/core":
+            return None
+        installed = [k["version"] for k in formula["installed"]]
+        if isinstance(version, str) and version in installed:
+            return version
+        # Only a selected tool can be verified without a link. Pin changes always
+        # require an active linked keg, even if another version is retained.
+        if (keg_only_target is not None and version is None
+                and formula.get("keg_only") is True and keg_only_target in installed):
+            return keg_only_target
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise Stop("Could not verify the installed version of " + name + ".") from None
+    return None
+
+
+def restore_pins(run, names, journal):
+    # Try every pin even when one command fails. Never discard unverified recovery data.
+    try:
+        missing = set(names) - formula_pins(run)
+        for name in sorted(missing):
+            with suppress(Stop):
+                run(["pin", "--formula", "--", name])
+        if set(names) <= formula_pins(run):
+            journal.unlink()
+            return
+    except (Stop, OSError):
+        pass
+    raise Stop("Could not confirm all pins for " + ", ".join(names) +
+               ". Choose Check again to retry recovery before other updates.")
+
+
+def resolve_dependencies(keys, current, run, greedy, plan, choice, journal):
+    names = [item["name"] for item in plan]
+    if not journal or not set(names) <= formula_pins(run):
+        raise Stop("Pins changed or recovery is unavailable. Check again.")
+    for item in plan:
+        if installed_version(run, item["name"]) != item["installed"]:
+            raise Stop("An installed dependency changed. Check again.")
+    # Persist the exact approved set before changing any pin. A hard kill leaves
+    # the same idempotent recovery operation for the next window scan.
+    with tempfile.NamedTemporaryFile(dir=journal.parent, mode="w", encoding="ascii") as handle:
+        json.dump(names, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+        os.link(handle.name, journal)
+    pending = True
+    try:
+        progress(None, "Resolving", detail="Unlocking " + ", ".join(names))
+        for name in names:
+            run(["unpin", "--formula", "--", name])
+        if set(names) & formula_pins(run):
+            raise Stop("Homebrew did not unlock all approved dependencies.")
+        for item in plan:
+            name = item["name"]
+            active = installed_version(run, name)
+            if active == item["target"]:
+                continue  # An earlier dependency brought it up to date.
+            fresh = scan(run, only="formula:" + name).get("formula:" + name)
+            if (not fresh or fresh.held or fresh.target != item["target"]
+                    or active != item["installed"] or active not in fresh.versions):
+                raise Stop("The version of " + name + " changed. Check again.")
+            progress(None, "Resolving", detail="Updating " + name)
+            run(["upgrade", "--formula", "--", name])
+        for item in plan:
+            if installed_version(run, item["name"]) != item["target"]:
+                raise Stop("Could not confirm the update to " + item["name"] + ".")
+        if choice == "relock":
+            progress(None, "Resolving", detail="Restoring and verifying pins")
+            pending = False
+            restore_pins(run, names, journal)
+        resolved = {key for item in plan for key in item["requiredBy"]}
+        batch = window_batch(keys, current, run, greedy=greedy, resolved=resolved)
+        if choice == "unlock" and not batch["error"] and all(
+                result["status"] == "Updated" for result in batch["results"]):
+            if set(names) & formula_pins(run):
+                raise Stop("Pins changed during installation. Check again.")
+            journal.unlink()
+            pending = False
+            batch["pinNotice"] = "Left unlocked for future updates — " + ", ".join(names)
+        else:
+            batch["pinNotice"] = "Re-locked at installed versions — " + ", ".join(names)
+        return batch
+    finally:
+        if pending:
+            restore_pins(run, names, journal)
+
+
+def state_directory():
+    uid = os.getuid()
+    try:
+        home = Path(pwd.getpwuid(uid).pw_dir)
+    except (OSError, KeyError):
+        raise Stop("Cannot locate your macOS account’s home folder.") from None
+    if not home.is_absolute() or not uid or uid != os.geteuid():
+        raise Stop("Use a regular macOS account.")
+    support = home / "Library/Application Support"
+    message = "Check ownership and permissions on Library and Application Support."
+    for parent in (home, support.parent, support):
+        try:
+            info = parent.lstat()
+        except OSError:
+            raise Stop(message) from None
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
+            raise Stop(message)
+    return support / "Update Desk"
+
+
+@contextmanager
+def pin_state(state):
+    # The directory lock spans recovery, dependency work and the selected queue.
+    try:
+        state.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise Stop("Update Desk needs a private recovery folder in Application Support.")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Stop("Another Update Desk operation is running. Try again later.") from None
+            yield state / "restore-pins.json"
+        finally:
+            os.close(fd)
+    except OSError:
+        raise Stop("Could not access Update Desk pin recovery. Check Application Support and disk space.") from None
+
+
+def recover_pins(journal, run):
+    info = journal.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or info.st_size > 65536):
+        raise Stop("Unsafe pin recovery record. Review Homebrew pins manually.")
+    try:
+        names = json.loads(journal.read_bytes())
+    except (ValueError, RecursionError):
+        names = None
+    if not isinstance(names, list) or not names or not all(
+            isinstance(n, str) and re.fullmatch(TOKEN, n) for n in names):
+        raise Stop("Invalid pin recovery record. Review Homebrew pins manually.")
+    restore_pins(run, names, journal)
+    print(json.dumps(dict(recovered=names)), flush=True)
+
+
+def window_request(request, run, *, state=None):
+    if state is None:
+        return handle_request(request, run, None)
+    with pin_state(state) as journal:
+        if os.path.lexists(journal):
+            if not isinstance(request, dict) or request.get("action") != "scan" or set(request) - {
+                    "action", "includeSelfUpdating"} or type(request.get("includeSelfUpdating", False)) is not bool:
+                raise Stop("Choose Check again to recover dependency pins first.")
+            recover_pins(journal, run)
+        return handle_request(request, run, journal)
+
+
+def handle_request(request, run, journal):
     if not isinstance(request, dict):
         raise Stop("Unknown window request.")
     greedy = request.get("includeSelfUpdating", False)
@@ -570,8 +811,10 @@ def window_request(request, run):
         raise Stop("Unknown window request.")
     extra = request.keys() - {"action", "includeSelfUpdating"}
     if request.get("action") == "scan" and not extra:
-        return [item._asdict() for item in scan(run, greedy=greedy).values()]
-    if request.get("action") != "install" or extra - {"selection"}:
+        return [item.window_row() for item in scan(run, greedy=greedy).values()]
+    if request.get("action") not in ("review", "install") or extra - {"selection", "resolution"}:
+        raise Stop("Unknown window request.")
+    if "resolution" in request and request["action"] != "install":
         raise Stop("Unknown window request.")
     selection = request.get("selection")
     if not isinstance(selection, list) or not selection:
@@ -580,9 +823,25 @@ def window_request(request, run):
     keys = []
     for row in selection:
         key = row.get("key") if isinstance(row, dict) else None
-        if not isinstance(key, str) or key not in current or current[key]._asdict() != row:
+        if not isinstance(key, str) or key not in current or current[key].window_row() != row:
             raise Stop("The selection changed. Check again and review the new versions.")
         keys.append(key)
+    if len(set(keys)) != len(keys) or any(current[key].held for key in keys):
+        raise Stop("Choose distinct eligible updates.")
+    if request["action"] == "review":
+        return dependency_review(keys, current, run)
+    if "resolution" in request:
+        decision = request["resolution"]
+        if (not isinstance(decision, dict) or set(decision) != {"choice", "dependencies"}
+                or decision["choice"] not in ("skip", "relock", "unlock")):
+            raise Stop("Unknown dependency choice.")
+        plan = dependency_review(keys, current, run)
+        if not plan or plan != decision["dependencies"]:
+            raise Stop("The dependencies changed. Check again and review the new versions.")
+        if decision["choice"] == "skip":
+            blocked = {key for item in plan for key in item["requiredBy"]}
+            return window_batch(keys, current, run, greedy=greedy, skip=blocked)
+        return resolve_dependencies(keys, current, run, greedy, plan, decision["choice"], journal)
     return window_batch(keys, current, run, greedy=greedy)
 
 
@@ -591,7 +850,7 @@ def window_main():
         request = json.load(sys.stdin)
     except (ValueError, RecursionError):
         raise Stop("Could not read the selection.") from None
-    print(json.dumps(window_request(request, lambda args: brew(args, track=True))))
+    print(json.dumps(window_request(request, lambda args: brew(args, track=True), state=state_directory())))
 
 
 def interrupt(signum, frame):
@@ -605,6 +864,11 @@ if __name__ == "__main__":
     try:
         if window:
             window_main()
+        elif len(sys.argv) > 1 and not any(arg in ("-h", "--help") for arg in sys.argv[1:]):
+            with pin_state(state_directory()) as journal:
+                if os.path.lexists(journal):
+                    raise Stop("Open Update Desk and choose Check again to recover dependency pins first.")
+                print(main(sys.argv[1:], brew))
         else:
             print(main(sys.argv[1:], brew))
     except (Stop, KeyboardInterrupt, EOFError) as error:

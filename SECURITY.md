@@ -53,6 +53,29 @@ the tool requests termination of its process group, then attempts to stop
 survivors after two seconds. Detached or privileged installers can survive.
 A force-quit can bypass cleanup entirely. Check for active work before repeating an operation.
 
+## Dependency locks
+
+Only the interactive window offers to unlock a dependency. It compares
+Homebrew's named dry-run diagnostic with the pinned and outdated inventories,
+the linked core formula and installed dependents. It rebuilds this plan
+before making changes. The helper passes validated names as separate
+arguments and never executes a command suggested in diagnostic text.
+The confirmation is a UI safeguard within your own account.
+
+Before unlocking, Update Desk records only the approved formula names in
+`~/Library/Application Support/Update Desk/restore-pins.json` in a private
+directory. A directory lock serializes participating Update Desk operations.
+Other Homebrew processes do not share this lock. Do not run parallel
+upgrades or change pins externally during recovery.
+
+If pin restoration cannot be verified, further installs stop. After any
+active installers finish, the next window scan retries missing pins.
+Recovery can change pins even during a scan. It never resumes upgrades
+or downgrades packages. A failed upgrade can leave newer versions
+installed. If recovery continues to fail, inspect the recorded names and
+Homebrew's pinned list locally before making manual changes. Keep the
+record private. Do not delete it without verifying the pins.
+
 ## Reporting security concerns
 
 Use [GitHub’s private reporting form](https://github.com/LMGLabs-ai/mac-update-desk/security/advisories/new)

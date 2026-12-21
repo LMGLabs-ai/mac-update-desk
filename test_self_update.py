@@ -1,8 +1,13 @@
 """Exercise the actual tag transport and verifier without GitHub or a real signing key."""
+import json
 import os
 from pathlib import Path
+import plistlib
+import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -98,22 +103,36 @@ class ReleaseFeedTests(unittest.TestCase):
         self.assertTrue((current / "after").is_file())
         self.assertTrue((backup / "before").is_file())
 
-    def test_check_is_read_only_and_failed_build_leaves_app_in_place(self):
-        import plistlib
-
+    def installed_app(self):
         target = self.root / "Applications/Update Desk.app"
-        (target / "Contents").mkdir(mode=0o700, parents=True)
+        (target / "Contents/Resources").mkdir(mode=0o700, parents=True)
         info = dict(CFBundleIdentifier="local.updatedesk.mac", CFBundleVersion="6",
                     CFBundleShortVersionString="0.2.4", UpdateDeskBeta=True)
-        plist = target / "Contents/Info.plist"
-        plist.write_bytes(plistlib.dumps(info))
+        (target / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+        return target
+
+    def test_release_check_uses_account_temp_directory(self):
+        temp = self.root / "account tmp"
+        temp.mkdir(mode=0o700)
+        with patch.object(updater, "release", return_value=None) as release:
+            updater.update(self.installed_app(), dict(self.env, TMPDIR=str(temp)))
+        self.assertEqual(release.call_args.args[0].parent, temp)
+        self.assertFalse(list(temp.iterdir()))
+
+    def signed_builder(self, script):
         for name in updater.INPUTS:
             (self.feed / name).write_text("# fixture")
         (self.feed / "release-signers").write_bytes(self.signers.read_bytes())
-        (self.feed / "build-app.sh").write_text('touch "$HOME/attempted"\nexit 42\n')
+        (self.feed / "build-app.sh").write_text(script)
         self.git("add", ".")
         self.git("commit", "-qm", "build fixture")
-        self.git("tag", "-s", "v0.2.5-beta", "-m", "Should fail to build")
+        self.git("tag", "-s", "v0.2.5-beta", "-m", "Build fixture")
+
+    def test_check_is_read_only_and_failed_build_leaves_app_in_place(self):
+        target = self.installed_app()
+        plist = target / "Contents/Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        self.signed_builder('touch "$HOME/attempted"\nexit 42\n')
         check = updater.update(target, self.env)
         marker = self.root / "attempted"
         self.assertFalse(marker.exists())
@@ -123,3 +142,84 @@ class ReleaseFeedTests(unittest.TestCase):
         self.assertTrue(marker.exists())
         self.assertEqual(plistlib.loads(plist.read_bytes()), info)
         self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_cancel_release_check_stops_git_child(self):
+        # Simulate a stalled transport with a local git subprocess. Signal only
+        # the isolated Python helper, just as the Cancel button does.
+        script = """
+import os, runpy, signal, sys
+helper = runpy.run_path(sys.argv[1])
+alias = 'alias.stall=!echo $$ > child && kill -TERM "$HELPER" && exec /bin/sleep 12'
+signal.signal(signal.SIGTERM, helper["interrupt"])
+try:
+    helper["git"](os.getcwd(), dict(os.environ, HELPER=str(os.getpid())), "-c", alias, "stall")
+except KeyboardInterrupt:
+    sys.exit(1)
+"""
+        marker = self.feed / "child"
+        try:
+            proc = subprocess.run(
+                ["/usr/bin/python3", "-I", "-B", "-c", script, updater.ROOT / "self_update.py"],
+                cwd=self.feed, env=self.env, start_new_session=True, capture_output=True, timeout=9)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertEqual(proc.stderr, b"")
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(marker.read_text()), 0)
+            marker.unlink()
+        finally:
+            if marker.exists():
+                try:
+                    os.kill(int(marker.read_text()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    def test_interrupt_stops_builder_and_removes_staging(self):
+        target = self.installed_app()
+        resources = target / "Contents/Resources"
+        shutil.copy(updater.ROOT / "install.py", resources)
+        shutil.copy(self.signers, resources / "release-signers")
+        (resources / "desk.py").write_text("import os\ndef preflight(): return None, dict(os.environ)\n")
+        source = (updater.ROOT / "self_update.py").read_text()
+        (resources / "self_update.py").write_text(source.replace(
+            "https://github.com/LMGLabs-ai/mac-update-desk.git", self.feed.as_uri()))
+        self.signed_builder('print $$ > "$HOME/child.tmp"\nmv "$HOME/child.tmp" "$HOME/child"\nexec /bin/sleep 25\n')
+        tag = self.git("rev-parse", "refs/tags/v0.2.5-beta")
+        script = """
+import os, pwd, runpy, sys
+from types import SimpleNamespace
+pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=os.getcwd())
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        marker = self.root / "child"
+        temp = self.root / "account tmp"
+        temp.mkdir(mode=0o700)
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(sig=sig), subprocess.Popen(
+                    ["/usr/bin/python3", "-I", "-B", "-c", script, resources / "self_update.py", tag],
+                    cwd=self.root, env=dict(self.env, TMPDIR=str(temp), GIT_ALLOW_PROTOCOL="file"),
+                    start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                try:
+                    deadline = time.monotonic() + 10
+                    while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    proc.send_signal(sig)
+                    output, errors = proc.communicate(timeout=8)
+                    self.assertTrue(marker.exists(), (output, errors))
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertIn("interrupted", json.loads(output)["error"])
+                    self.assertEqual(errors, "")
+                    self.assertEqual(list(target.parent.iterdir()), [target])
+                    self.assertFalse(list(temp.iterdir()))
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(marker.read_text()), 0)
+                    marker.unlink()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    if marker.exists():
+                        try:
+                            os.kill(int(marker.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        marker.unlink()

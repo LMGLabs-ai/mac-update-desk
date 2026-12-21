@@ -318,6 +318,16 @@ time.sleep(12)
             proc.wait.assert_called_once()
         self.assertEqual(signal.getsignal(signal.SIGINT), before)
 
+    def test_cleanup_retries_group_after_denied_termination(self):
+        with patch("desk.subprocess.Popen") as spawn, patch("desk.os.killpg",
+                side_effect=[PermissionError(), None]) as kill:
+            proc = spawn.return_value
+            proc.pid = 123
+            desk.stop_group(proc)
+            proc.poll.assert_called_once()
+            self.assertEqual(kill.call_args_list, [call(123, signal.SIGTERM), call(123, signal.SIGKILL)])
+            proc.wait.assert_called_once_with(timeout=5)
+
     def test_precheck_does_not_warn_about_partial_changes(self):
         responses = iter([report(), report(version="3")])
         with self.assertRaisesRegex(desk.Stop, "Selection changed") as error:
@@ -738,10 +748,39 @@ time.sleep(10)
             with self.subTest(action=action), self.assertRaisesRegex(desk.Stop, "Unknown window request"):
                 desk.window_request(request, lambda _: self.fail("Unexpected Homebrew invocation"))
 
+    def window_error(self, *, missing_support=False):
+        # Isolated Python obtains the home from the account record, not HOME.
+        with tempfile.TemporaryDirectory() as tmp:
+            support = Path(tmp) / "Library/Application Support"
+            if not missing_support:
+                support.mkdir(parents=True, mode=0o700)
+            script = """
+import os, pwd, runpy, sys
+from types import SimpleNamespace
+pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=os.getcwd(), pw_name='tester')
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", script, desk.__file__, "--window"],
+                                    cwd=tmp, env={"HOME": tmp, "PATH": "/usr/bin:/bin"},
+                                    input='{"action":"private-value"}', capture_output=True,
+                                    text=True, timeout=5)
+            if not missing_support:
+                self.assertTrue((support / "Update Desk").is_dir())
+            return result
+
+    def test_missing_state_parent_returns_controlled_error(self):
+        result = self.window_error(missing_support=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "")
+        self.assertIn("Application Support", json.loads(result.stdout)["error"])
+
+    def test_account_lookup_failure_returns_controlled_error(self):
+        with patch("desk.pwd.getpwuid", side_effect=KeyError(501)), self.assertRaises(desk.Stop):
+            desk.state_directory()
+
     def test_window_error_is_structured_and_omits_user_data(self):
-        result = subprocess.run([sys.executable, "-I", "-B", desk.__file__, "--window"],
-                                input='{"action":"private-value"}', capture_output=True,
-                                text=True, timeout=5)
+        result = self.window_error()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout), {"error": "Unknown window request."})
         self.assertNotIn("private-value", result.stdout + result.stderr)

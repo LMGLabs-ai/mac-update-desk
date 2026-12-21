@@ -18,3 +18,4 @@
 !/release-signers
 !/self_update.py
 !/test_self_update.py
+!/test_dependencies.py

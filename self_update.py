@@ -8,6 +8,7 @@ import plistlib
 import pwd
 import re
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
@@ -24,13 +25,36 @@ class UpdateError(Exception):
     pass
 
 
+INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def ignore_interrupts():
+    for sig in INTERRUPTS:
+        signal.signal(sig, signal.SIG_IGN)
+
+
+def interrupt(signum, frame):
+    # Allow the installer to stop its build group and unwind both temporary folders.
+    ignore_interrupts()
+    raise KeyboardInterrupt
+
+
 def git(folder, env, *args):
     command = ["/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "fetch.fsckObjects=true",
                "-c", "http.followRedirects=false", "-c", "protocol.ext.allow=never", *args]
     try:
-        return subprocess.check_output(command, cwd=folder, stdin=subprocess.DEVNULL,
-                                       env=dict(env, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1"),
-                                       stderr=subprocess.DEVNULL, timeout=60)
+        with subprocess.Popen(command, cwd=folder, start_new_session=True, stdin=subprocess.DEVNULL,
+                              env=dict(env, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1"),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            try:
+                output, _ = proc.communicate(timeout=60)
+            except (KeyboardInterrupt, subprocess.TimeoutExpired, OSError):
+                # Git may have launched an HTTPS transport in the same session.
+                runpy.run_path(str(ROOT / "desk.py"))["stop_group"](proc)
+                raise
+            if proc.returncode:
+                raise subprocess.CalledProcessError(proc.returncode, command)
+            return output
     except subprocess.SubprocessError:
         raise UpdateError("Couldn’t read releases. Check your connection and GitHub access in Terminal.") from None
 
@@ -125,6 +149,9 @@ def install_release(folder, env, target, installed, choice):
         if (source / "release-signers").read_bytes() != SIGNERS.read_bytes():
             raise UpdateError("The release signing key changed. Review the source before reinstalling.")
         staged = installer["verified_build"](source, tmp, target, env)
+        if __name__ == "__main__":
+            # Finish the atomic swap and send its result before this helper exits.
+            ignore_interrupts()
         return swap(target, installed, staged, choice)
 
 
@@ -138,7 +165,7 @@ def update(target, env, approved=None):
             raise UpdateError("Another update is in progress. Try again later.") from None
         installed = bundle_info(target)
         current = installed["CFBundleShortVersionString"]
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=env.get("TMPDIR")) as tmp:
             folder = Path(tmp)
             choice = release(folder, env, current, installed.get("UpdateDeskBeta", True), approved)
             if approved is not None:
@@ -170,7 +197,12 @@ def main():
 
 if __name__ == "__main__":
     try:
+        for sig in INTERRUPTS:
+            signal.signal(sig, interrupt)
         print(json.dumps(main()))
+    except KeyboardInterrupt:
+        print(json.dumps(dict(error="Update interrupted. Check the installed version before retrying.")))
+        sys.exit(1)
     except (UpdateError, SystemExit) as error:
         print(json.dumps(dict(error=str(error))))
         sys.exit(1)

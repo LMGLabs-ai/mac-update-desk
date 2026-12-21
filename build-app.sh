@@ -1,5 +1,7 @@
 #!/bin/zsh -f
 set -eu
+# Keep stricter caller settings while preventing shared writes to the app.
+umask go-w
 cd -- "${0:A:h}"
 arch=$(/usr/bin/uname -m)
 if [[ $arch == x86_64 ]]; then
@@ -23,8 +25,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>Desk.icns</string>
 <key>CFBundleName</key><string>Update Desk</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>7</string>
-<key>CFBundleShortVersionString</key><string>0.2.5</string>
+<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleShortVersionString</key><string>0.3.3</string>
 <key>UpdateDeskBeta</key><true/>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 LMGLabs.ai</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>

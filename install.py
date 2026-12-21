@@ -20,6 +20,9 @@ def require_empty_slot(target):
 def check_folder(apps):
     info = apps.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        if apps.name == "Update Desk.app":
+            sys.exit("Update Desk.app must belong to your account and disallow shared writes. "
+                     "Check its permissions or reinstall from a reviewed copy.")
         sys.exit("Use an Applications folder owned by you, without symlinks or shared write access. "
                  "In Finder, select ~/Applications and check Get Info → Sharing & Permissions.")
 
@@ -87,6 +90,7 @@ def verified_build(source, tmp, target, env):
     if (staged.name != target.name or staged.parent.parent != Path(tmp)
             or staged.parent.is_symlink() or staged.is_symlink() or not staged.is_dir()):
         sys.exit("Unexpected build output. Installation stopped.")
+    check_folder(staged)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True, env=env,
                    stderr=subprocess.DEVNULL, timeout=30)
     return staged

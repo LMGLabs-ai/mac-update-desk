@@ -120,6 +120,11 @@ class InstallerTests(unittest.TestCase):
                 self.stage(script)
             self.assertEqual(list(self.apps.iterdir()), [])
 
+    def test_rejects_bundle_that_would_fail_self_update(self):
+        with self.assertRaisesRegex(SystemExit, "Update Desk.app"):
+            self.stage('mkdir -p "$app"; chmod 775 "$app"')
+        self.assertFalse(self.target.exists())
+
     def test_failed_signature_preserves_empty_slot(self):
         with self.assertRaises(subprocess.CalledProcessError):
             self.stage('mkdir -p "$app"', subprocess.CalledProcessError(1, "codesign"))
