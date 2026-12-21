@@ -34,17 +34,38 @@ class Update(NamedTuple):
 TOKEN = r"[a-z0-9][a-z0-9+_.@-]*"
 
 
-def scan(run, *, greedy=True):
-    raw = run(["outdated", "--json=v2"] + (["--greedy"] if greedy else []))
+def cask_pins(run):
+    # Cask pinning shipped in 5.1.12 and --no-quit in 5.1.14. Never guess a pin.
+    version = re.match(r"Homebrew (\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:[-\s]|$)", run(["--version"]))
+    if not version or tuple(map(int, version.groups())) < (5, 1, 14):
+        return None
+    pins = run(["list", "--cask", "--pinned"]).splitlines()
+    if any(not re.fullmatch(TOKEN, name) for name in pins):
+        raise Stop("Could not verify pinned apps. Check Homebrew before retrying.")
+    return set(pins)
+
+
+def scan(run, *, greedy=True, only=None):
+    args = ["outdated", "--json=v2"] + (["--greedy"] if greedy else [])
+    if only:
+        kind, name = only.split(":", 1)
+        if kind not in ("formula", "cask") or not re.fullmatch(TOKEN, name):
+            raise Stop("Invalid selection.")
+        args.extend(["--" + kind, "--", name])
+    raw = run(args)
     try:
         data = json.loads(raw)
         updates = {}
+        missing_pins = None
+        if isinstance(data["casks"], list) and any("pinned" not in row for row in data["casks"]):
+            missing_pins = cask_pins(run)
         for group, kind in (("formulae", "formula"), ("casks", "cask")):
             if not isinstance(data[group], list):
                 raise ValueError
             for row in data[group]:
                 name = row["name"]
-                pinned = row.get("pinned", True) if kind == "cask" else row["pinned"]
+                pinned = row["pinned"] if kind == "formula" or "pinned" in row else (
+                    missing_pins is None or name in missing_pins)
                 versions, target = row["installed_versions"], row["current_version"]
                 if not re.fullmatch(rf"(?:{TOKEN}/{TOKEN}/)?{TOKEN}", name, re.ASCII | re.I):
                     raise ValueError
@@ -63,8 +84,8 @@ def scan(run, *, greedy=True):
                 unstable = any(v.upper().startswith("HEAD") or " " in v or v.lower() == "latest"
                                for v in versions + [target])
                 reason = ""
-                if "pinned" not in row:
-                    reason = "Homebrew did not report whether the version is pinned."
+                if "pinned" not in row and missing_pins is None:
+                    reason = "App pin status unavailable. Run brew update and check again with Homebrew 5.1.14 or newer."
                 elif pinned:
                     reason = "Homebrew has pinned this version to prevent automatic changes."
                 elif not re.fullmatch(TOKEN, name):
@@ -171,7 +192,10 @@ def main(argv, run, ask=input):
         raise Stop("Use distinct unqualified IDs. Automatic mode accepts formulae only.")
     if args.pick:
         print("Checking Homebrew packages…", flush=True)
-    updates = scan(run)
+    try:
+        updates = scan(run)
+    except (KeyboardInterrupt, EOFError):
+        raise Stop("Scan interrupted. Nothing updated.") from None
     if args.auto:
         keys = [key for key in args.auto if key in updates and not updates[key].held]
         return apply(keys, updates, run) if keys else "No eligible allowlisted updates."
@@ -248,6 +272,7 @@ def upgrade_reason(stderr, code):
         return "Pinned dependencies: " + ", ".join(match[1].split()) + ". Pins left unchanged."
     diagnostic = stderr.lower()
     for phrase, message in [
+        ("invalid option: --no-quit", "Run brew update and check again with Homebrew 5.1.14 or newer."),
         ("checksum mismatch", "Checksum verification failed. Do not bypass it."),
         ("does not have a sha256 checksum", "A required checksum is missing."),
         ("sudo: a terminal is required", "This installer requires an interactive terminal."),
@@ -264,6 +289,7 @@ def upgrade_reason(stderr, code):
         ("certificate verify failed", "Check the network and system clock. Keep certificate checks enabled."),
         ("ssl connect error", "Secure connection failed. Check the network and system clock."),
         ("failed to download", "Download failed. Check your connection."),
+        ("operation not permitted", "macOS denied access. For apps, check Privacy & Security → App Management. Verify the request before granting access."),
         ("permission denied", "Homebrew could not access a required file."),
         ("already locked", "Another Homebrew operation is using this package."),
     ]:
@@ -356,7 +382,7 @@ def monitor(proc, timeout, key):
 
 
 def execute(command, env, timeout, key=None):
-    output = subprocess.PIPE if command[1] == "outdated" else subprocess.DEVNULL
+    output = subprocess.PIPE if command[1] in ("outdated", "--version", "list") else subprocess.DEVNULL
     diagnostic = subprocess.PIPE if command[1] == "upgrade" else subprocess.DEVNULL
     proc = subprocess.Popen(command, env=env, cwd="/", start_new_session=True,
                             stdin=subprocess.DEVNULL, stderr=diagnostic,
@@ -375,6 +401,16 @@ def execute(command, env, timeout, key=None):
             proc.stdout.close()
         if proc.stderr is not None:
             proc.stderr.close()
+    # A named brew outdated query returns 1 when its package is outdated.
+    # Accept that status only with a matching, single-item JSON report.
+    if proc.returncode == 1 and command[1] == "outdated" and command[-2] == "--":
+        group = {"--formula": "formulae", "--cask": "casks"}.get(command[-3])
+        try:
+            row, = json.loads(stdout)[group]
+            if row["name"] == command[-1]:
+                return stdout
+        except (KeyError, ValueError, TypeError, RecursionError):
+            raise Stop("Could not verify the selected Homebrew package.") from None
     if proc.returncode:
         if command[1] == "upgrade" and proc.returncode > 0:
             raise UpgradeFailure(upgrade_reason(stderr or "", proc.returncode))
@@ -387,7 +423,16 @@ def preflight():
     if sys.platform != "darwin" or uid == 0 or os.getuid() != uid:
         raise Stop("Run as a standard user on macOS.")
     try:
-        prefix = {"arm64": "/opt/homebrew", "x86_64": "/usr/local"}[os.uname().machine]
+        machine = os.uname().machine
+        if machine == "x86_64":
+            translated = subprocess.check_output(
+                ["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"], env={}, cwd="/",
+                stderr=subprocess.DEVNULL, text=True, timeout=5).strip()
+            if translated == "1":
+                raise Stop("Quit Rosetta and reopen Terminal or Update Desk in native Apple silicon mode.")
+            if translated not in ("", "0"):
+                raise Stop("Could not verify the Mac architecture.")
+        prefix = {"arm64": "/opt/homebrew", "x86_64": "/usr/local"}[machine]
         binary = Path(prefix) / "bin/brew"
         try:
             check_binary(binary, uid)
@@ -418,8 +463,12 @@ def brew(args, track=False):
             return execute([str(binary), *args], env, 1800, kind + ":" + args[-1])
         return execute([str(binary), *args], env, 1800 if installing else 120)
     except subprocess.TimeoutExpired:
+        if args[0] != "upgrade":
+            raise Stop("Homebrew check timed out. Try again after checking Homebrew.") from None
         raise Stop(f"Homebrew {args[0]} timed out. Check active installers before retrying.") from None
     except (OSError, UnicodeError, subprocess.SubprocessError):
+        if args[0] != "upgrade":
+            raise Stop("Homebrew check failed. Check Homebrew before retrying.") from None
         raise Stop(f"Homebrew {args[0]} failed. Check active installers before retrying.") from None
 
 
@@ -427,7 +476,7 @@ def window_batch(keys, current, run, *, greedy=False):
     if len(set(keys)) != len(keys) or any(current[key].held for key in keys):
         raise Stop("Choose distinct eligible updates.")
     results = []
-    stopped = False
+    stop_reason = None
     for key in sorted(keys, key=lambda k: k.startswith("cask:")):
         kind, name = key.split(":", 1)
         flags = ["--formula"] if kind == "formula" else [
@@ -437,7 +486,7 @@ def window_batch(keys, current, run, *, greedy=False):
         args = [*flags, "--", name]
         result = dict(key=key, status="Skipped", detail="Batch stopped before this item.")
         results.append(result)
-        if stopped:
+        if stop_reason:
             progress(key, "Skipped", detail=result["detail"])
             continue
         started = False
@@ -450,7 +499,7 @@ def window_batch(keys, current, run, *, greedy=False):
                 blocked = str(error)
             # Even a rejected dry run can mean an earlier item updated this dependency.
             # Keep the version check immediately before the actual upgrade.
-            fresh = scan(run, greedy=greedy).get(key)
+            fresh = scan(run, greedy=greedy, only=key).get(key)
             if fresh is None:
                 result["detail"] = ("No longer listed as outdated. Homebrew may have updated "
                                     "it as a dependency.")
@@ -475,26 +524,30 @@ def window_batch(keys, current, run, *, greedy=False):
         except Stop as error:
             # Stop on timeouts, trust failures or a report we cannot verify.
             result.update(status="Failed", detail=str(error))
-            stopped = True
+            stop_reason = str(error)
         finally:
             progress(key, result["status"], detail=result["detail"])
 
-    print("Checking results…", flush=True)
-    pending = [r for r in results if r["status"] == "Pending"]
-    if pending:
+    remaining = None
+    if stop_reason is None:
+        print("Checking results…", flush=True)
         try:
             remaining = scan(run, greedy=greedy)
-        except Stop:
-            remaining = None
-        for result in pending:
-            if remaining is None:
-                result.update(status="Unverified", detail="Final check failed. Check again.")
-            elif result["key"] in remaining:
-                result.update(status="Unverified", detail="Still reported outdated. Check again.")
-            else:
-                result.update(status="Updated", detail="No longer reported outdated by Homebrew.")
-            progress(result["key"], result["status"], detail=result["detail"])
-    return results
+        except Stop as error:
+            stop_reason = str(error)
+
+    for result in results:
+        if result["status"] != "Pending":
+            continue
+        if remaining is None:
+            result.update(status="Unverified", detail="Verification interrupted. Check active installers before rescanning.")
+        elif result["key"] in remaining:
+            result.update(status="Unverified", detail="Still reported outdated. Check again.")
+        else:
+            result.update(status="Updated", detail="No longer reported outdated by Homebrew.")
+        progress(result["key"], result["status"], detail=result["detail"])
+    inventory = None if remaining is None else [item._asdict() for item in remaining.values()]
+    return dict(results=results, inventory=inventory, error=stop_reason)
 
 
 def window_request(request, run):

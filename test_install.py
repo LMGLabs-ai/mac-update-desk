@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 import shutil
+from types import SimpleNamespace
 import signal
 import time
 from pathlib import Path
@@ -14,11 +15,22 @@ from unittest.mock import patch
 import install
 
 
+# Substitute the account record as well as HOME in child processes.
+TEST_ACCOUNT = """
+import os, pwd, runpy
+from types import SimpleNamespace
+pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=os.getcwd(), pw_name='tester')
+"""
+
+
 class InstallerTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="desk test ")
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
+        account = patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=temp.name, pw_name="tester"))
+        account.start()
+        self.addCleanup(account.stop)
         output = contextlib.redirect_stdout(io.StringIO())
         output.__enter__()
         self.addCleanup(output.__exit__, None, None, None)
@@ -31,11 +43,26 @@ class InstallerTests(unittest.TestCase):
         self.apps = self.home / "Applications"
         self.target = self.apps / "Update Desk.app"
 
-    def install(self):
+    def install(self, home=None):
         return subprocess.run(
-            ["/usr/bin/python3", "-I", "-B", "install.py"],
-            cwd=self.home, env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+            ["/usr/bin/python3", "-I", "-B", "-c",
+             TEST_ACCOUNT + "runpy.run_path('install.py', run_name='__main__')"],
+            cwd=self.home, env={"HOME": str(home or self.home), "PATH": "/usr/bin:/bin"},
             capture_output=True, text=True, timeout=10)
+
+    def test_rejects_mismatched_home(self):
+        result = self.install(self.home / "other")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("HOME", result.stderr)
+        self.assertFalse(self.apps.exists())
+        self.assertFalse((self.home / "other").exists())
+
+    def test_install_failure_omits_local_paths(self):
+        (self.home / "build-app.sh").write_text('echo "$PWD" >&2\nexit 42\n')
+        result = self.install()
+        self.assertIn("exit 42", result.stderr)
+        self.assertNotIn(str(self.home), result.stderr)
+        self.assertFalse(self.target.exists())
 
     def test_existing_app_is_preserved(self):
         self.target.mkdir(parents=True)
@@ -68,6 +95,45 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("already exists", result.stderr)
         self.assertTrue(self.target.is_symlink())
 
+    def stage(self, script, verify=None):
+        self.apps.mkdir(exist_ok=True)
+        (self.home / "build-app.sh").write_text(
+            'set -eu\napp="$1/local.fixture/Update Desk.app"\n' + script + '\nprint -r -- "$app"\n')
+        with patch("install.subprocess.run", side_effect=verify) as sign:
+            install.build_and_install(self.home, self.target, {"PATH": "/usr/bin:/bin"})
+        return sign
+
+    def test_installs_verified_bundle_and_cleans_stage(self):
+        sign = self.stage('mkdir -p "$app"\ntouch "$app/verified"')
+        command = sign.call_args.args[0]
+        self.assertEqual(command[:-1], ["/usr/bin/codesign", "--verify", "--strict"])
+        self.assertTrue(sign.call_args.kwargs["check"])
+        self.assertEqual(command[-1].parent.parent.parent, self.apps)
+        self.assertEqual(list(self.apps.iterdir()), [self.target])
+        self.assertTrue((self.target / "verified").is_file())
+
+    def test_rejects_invalid_staging_output(self):
+        for script in ('mkdir -p "$app"; echo noise', 'app="$PWD/Update Desk.app"; mkdir "$app"',
+                       'mkdir "$1/local.fixture"; ln -s "$PWD" "$app"',
+                       'ln -s "$PWD" "$1/local.fixture"', 'mkdir "$1/local.fixture"; touch "$app"'):
+            with self.subTest(script=script), self.assertRaisesRegex(SystemExit, "Unexpected build"):
+                self.stage(script)
+            self.assertEqual(list(self.apps.iterdir()), [])
+
+    def test_failed_signature_preserves_empty_slot(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.stage('mkdir -p "$app"', subprocess.CalledProcessError(1, "codesign"))
+        self.assertEqual(list(self.apps.iterdir()), [])
+
+    def test_app_appearing_during_build_is_preserved(self):
+        def create_existing(*args, **kwargs):
+            self.target.mkdir()
+            (self.target / "keep").touch()
+        with self.assertRaisesRegex(SystemExit, "already exists"):
+            self.stage('mkdir -p "$app"', create_existing)
+        self.assertTrue((self.target / "keep").exists())
+        self.assertEqual(list(self.apps.iterdir()), [self.target])
+
     def test_build_failure_leaves_no_staging_or_source_artifacts(self):
         builder = self.home / "build-app.sh"
         builder.write_text('#!/bin/sh\nmkdir -p "${1:-build}/unfinished"\nexit 42\n')
@@ -81,7 +147,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_interrupted_build_cleans_up(self):
         # Stub prerequisite checks and the build, keeping the real signal handlers.
-        script = """
+        script = TEST_ACCOUNT + """
 import runpy, subprocess
 from unittest.mock import patch
 run = subprocess.run
@@ -132,7 +198,7 @@ def check_binary(binary, uid):
     def test_compiler_prerequisite_rejects_before_creating_apps(self):
         with patch.object(install, "__file__", str(self.home / "install.py")), \
                 patch.dict(os.environ, HOME=str(self.home)), patch("os.access", return_value=True), \
-                patch("subprocess.check_output", return_value="/tmp/"), \
+                patch("subprocess.check_output", side_effect=lambda cmd, **kw: "0" if "sysctl" in cmd[0] else "/tmp/"), \
                 patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1)), \
                 self.assertRaisesRegex(SystemExit, "Swift compiler"):
             install.main()
@@ -143,7 +209,7 @@ def check_binary(binary, uid):
                    SWIFT_EXEC="invalid", TOOLCHAINS="invalid", DYLD_LIBRARY_PATH="invalid")
         with patch.object(install, "__file__", str(self.home / "install.py")), \
                 patch.dict(os.environ, bad), patch("os.access", return_value=True), \
-                patch("subprocess.check_output", return_value="/tmp/"), \
+                patch("subprocess.check_output", side_effect=lambda cmd, **kw: "0" if "sysctl" in cmd[0] else "/tmp/"), \
                 patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as check, \
                 patch("install.build_and_install") as build:
             install.main()

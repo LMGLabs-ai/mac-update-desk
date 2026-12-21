@@ -22,7 +22,7 @@ struct WindowTests {
                 if request['includeSelfUpdating']:
                     if request['selection'][0]['key'] == 'formula:one':
                         sys.exit(23)
-                    print('[]', flush=True)
+                    print(json.dumps(dict(results=[], inventory=[], error=None)), flush=True)
                     sys.exit(0)
                 time.sleep(6)
                 sys.exit(1)
@@ -31,15 +31,19 @@ struct WindowTests {
             print(json.dumps(dict(key=item['key'], stage='Pending')), flush=True)
             print('Checking results…', flush=True)
             print(json.dumps(dict(key=item['key'], stage='Updated', detail='Done')), flush=True)
-            print(json.dumps([dict(key=item['key'], status='Updated', detail='Done')]), flush=True)
+            if request['includeSelfUpdating']:
+                result = dict(key=item['key'], status='Failed', detail='Timed out.')
+                print(json.dumps(dict(results=[result], inventory=None, error='Timed out.')), flush=True)
+            else:
+                result = dict(key=item['key'], status='Updated', detail='Done')
+                print(json.dumps(dict(results=[result], inventory=[], error=None)), flush=True)
             print('warning after JSON', file=sys.stderr)
         elif request['includeSelfUpdating']:
             print(json.dumps({'error': 'Unknown window request.'}), flush=True)
             print('private diagnostic', file=sys.stderr)
             sys.exit(1)
         elif pathlib.Path(__file__).with_suffix(".refresh").exists():
-            time.sleep(6)
-            print('[]')
+            sys.exit(24)
         else:
             print(json.dumps([dict(key='cask:iterm2', installed='1', target='2', reason='', held=False)]), flush=True)
             print('warning after scan', file=sys.stderr)
@@ -50,17 +54,15 @@ struct WindowTests {
         let item = desk.rows[0]
         var messages = [String]()
         let observer = desk.$activity.sink { messages.append($0) }
-        let batch = Task { await desk.run([item]) }
-        for _ in 0..<250 {
-            if desk.activity == "Refreshing update list…", desk.running?.isRunning == true { break }
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-        let refreshing = desk.activity == "Refreshing update list…" && desk.queue.isEmpty
-        desk.stop()
-        await batch.value
+        await desk.run([item])
         observer.cancel()
         precondition(messages.contains("Checking results…") && !messages.contains("Preparing next update…"))
-        precondition(refreshing && desk.stopTitle == "Scan stopped", "Expected a separate refresh")
+        precondition(!messages.contains("Refreshing update list…") && desk.checked != nil && desk.rows.isEmpty)
+        let timeout = Desk(script: script)
+        timeout.includeSelfUpdating = true
+        await timeout.run([item])
+        precondition(timeout.error.contains("Timed out.") && timeout.checked == nil)
+        precondition(timeout.showingResults && timeout.outcomes.first?.status == "Failed")
         precondition(desk.showingResults && desk.summary == "1 updated" && !desk.error.contains("partial"))
         precondition(!desk.busy && !Lifecycle.busy && desk.running == nil)
         desk.includeSelfUpdating = true

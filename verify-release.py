@@ -20,7 +20,7 @@ def verify_version(readme):
     if not template:
         sys.exit("Missing app version metadata.")
     info = plistlib.loads(template[1].encode())
-    versions = re.findall(r"^\*\*Beta ([0-9.]+) \(build ([0-9]+)\)\*\*", readme, re.M)
+    versions = re.findall(r"^\*\*(?:Beta )?([0-9.]+) \(build ([0-9]+)\)\*\*", readme, re.M)
     if versions != [(info.get("CFBundleShortVersionString"), info.get("CFBundleVersion"))]:
         sys.exit("README version and build must match the app bundle.")
 
@@ -32,9 +32,20 @@ def main():
     if len(pins) != 1 or links != pins:
         sys.exit("Expected one installer command and a matching source link.")
     pin = pins[0]
-    clone = f'/usr/bin/git clone -qn {REPO}.git "$d" && /usr/bin/git -C "$d" checkout -q --detach {pin} '
-    if clone not in readme or readme.count("git clone ") != 1:
-        sys.exit("The installer must clone the repository linked in the README.")
+    expected = (
+        '(d=$(/usr/bin/mktemp -d) && '
+        'trap \'/bin/rm -rf -- "$d"\' EXIT && '
+        "trap 'exit 130' INT && "
+        "trap 'exit 143' TERM && "
+        "trap 'exit 129' HUP && "
+        'unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && '
+        f'/usr/bin/git clone -qn {REPO}.git "$d" && '
+        f'/usr/bin/git -C "$d" checkout -q --detach {pin} && '
+        '/usr/bin/python3 -I "$d/install.py")'
+    )
+    block = f"```sh\n{expected}\n```"
+    if block not in readme or readme.count("git clone ") != 1:
+        sys.exit("Expected the complete temporary checkout, clone, cleanup and isolated install command.")
     if subprocess.run(["/usr/bin/git", "merge-base", "--is-ancestor", pin, "HEAD"], cwd=ROOT).returncode:
         sys.exit("The pinned source must be an ancestor of HEAD. Check the full Git history.")
     if git("diff", "--name-only", pin, "HEAD", "--", ".", ":(exclude)README.md"):

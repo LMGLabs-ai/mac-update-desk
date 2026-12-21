@@ -4,7 +4,7 @@
 Compare installed and available versions, then follow each update through the queue.
 You can also run a report or update an explicit list from Terminal.
 
-**Beta 0.2.1 (build 3)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
+**Beta 0.2.2 (build 4)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
 
 [Install](#install) · [Try it safely](#first-run) · [Terminal](#terminal-launcher) · [Security](SECURITY.md) · [Development](#development)
 
@@ -12,26 +12,21 @@ You can also run a report or update an explicit list from Terminal.
 
 You’ll need [Homebrew](https://brew.sh/) installed under your own account and
 Apple’s Command Line Tools or Xcode with Swift, Git and `/usr/bin/python3`
-(3.9 or newer). Use a native Terminal on Apple silicon.
+(3.9 or newer). On Apple silicon, open Terminal in native mode.
+If you see a Rosetta warning, quit Terminal, clear **Open using Rosetta**
+in Finder’s Get Info window for Terminal if available, then reopen it.
 
-**If GitHub asks you to sign in**, make sure the account has accepted the
-repository invitation. Follow [GitHub’s HTTPS sign-in instructions](https://docs.github.com/en/get-started/git-basics/caching-your-github-credentials-in-git)
+Use Homebrew 5.1.14 or newer for app updates. If the outdated report omits
+an app’s pin status, Update Desk checks Homebrew’s pinned app list. If it
+can’t establish eligibility, it keeps the app locked or stops the check.
+For older Homebrew releases, run `brew update` and check again.
+
+**If GitHub asks you to sign in**, use an account with repository access.
+Follow [GitHub’s HTTPS sign-in instructions](https://docs.github.com/en/get-started/git-basics/caching-your-github-credentials-in-git)
 for GitHub CLI or Git Credential Manager. With GitHub CLI, run `gh auth login`,
 choose HTTPS and allow Git to use your sign-in. Keep passwords and tokens
 out of the install command. If you prefer, download the reviewed source ZIP
 while signed in, extract it and use the local instructions below.
-
-Review the [pinned beta source](https://github.com/LMGLabs-ai/mac-update-desk/tree/5f00141ad3543a578add89a72cff6ee42f6a7f89)
-before pasting this **one line** into Terminal. It checks out that revision
-in a temporary folder, runs its installer and removes the checkout on exit.
-It clears custom SDK and toolchain settings inside the command so Apple’s
-Git and Python launchers can find the default developer tools.
-The pinned README contains local instructions only. The app and installer
-are identical in both revisions.
-
-```sh
-(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach 5f00141ad3543a578add89a72cff6ee42f6a7f89 && /usr/bin/python3 -I "$d/install.py")
-```
 
 To install from a local checkout, review [the installer](install.py),
 [build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift)
@@ -51,7 +46,15 @@ isn’t notarized. Leave macOS security protections in place.
 `~/Applications`. If the build failed, check that `xcrun --find swiftc` and
 `/usr/bin/python3 --version` work in Terminal.
 
-To check your build, select the app in Finder and press **Command-I**.
+To see the version and build number, choose **Update Desk → About Update Desk**.
+Finder’s **Command-I** shows the version.
+
+If the installer rejects your Applications folder, select `~/Applications`
+in Finder and press **Command-I**. Under **Sharing & Permissions**, confirm
+you own the folder and only your account has write access. If the folder
+is shared or links elsewhere, check with its owner before changing anything.
+Run the installer from a normal login session with your account’s usual home
+folder.
 
 **To reinstall**, quit Update Desk and move the existing app aside first.
 **To uninstall**, move `~/Applications/Update Desk.app` to the Trash.
@@ -83,9 +86,9 @@ Removing the app leaves packages managed by Homebrew in place.
 
 | Stage | What happens |
 | --- | --- |
-| Checking | Each item gets a Homebrew dry run and a fresh version check. Tools run before apps. |
+| Checking | After a full selection check, each item gets a dry run and a targeted version check. Tools run before apps. |
 | Downloading and installing | One item runs at a time. Speed estimates include dependencies. Cached or short downloads may finish between samples. |
-| Awaiting verification | The upgrade command finished. A final scan checks whether the package is still outdated. |
+| Awaiting verification | The upgrade command finished. One final scan verifies the results and refreshes the list. |
 | Results | **Last batch** shows updated, skipped, failed, interrupted and unverified items until you close the window. |
 
 During a scan or update, the window stays open. Choose **Stop scan** or
@@ -93,10 +96,10 @@ During a scan or update, the window stays open. Choose **Stop scan** or
 Stopping a queue may leave partial changes. **Last batch** keeps the reason
 for earlier failures. It marks unfinished work **Interrupted**, items still
 awaiting a check **Unverified**, and items that never started **Skipped**.
-If the updater exits unexpectedly, the window keeps the last known state
-of each item and waits for you to check for running installers before you
-scan again. Stopping the follow-up scan after the queue finishes keeps
-your results and leaves completed updates in place.
+If the updater exits unexpectedly, times out or fails a safety check,
+the window keeps each item’s last known state and stops automatic checks.
+Check for running installers and partial changes before choosing **Check again**.
+Stopping during final verification leaves pending items **Unverified**.
 
 The progress bar counts processed items, including skips and failures.
 If a package drops off the outdated list after an earlier update, Results
@@ -105,6 +108,13 @@ A blocked package can also be skipped while the queue continues. A timeout or a
 failed safety check stops the remaining queue. If a command fails, check for
 partial changes before retrying. Some apps need an interactive installer or
 lack a required checksum.
+
+When replacing an app, macOS may ask for permission to manage other apps.
+If you see **Operation not permitted**, check **System Settings → Privacy
+& Security → App Management**. Verify the requesting app and the update
+you started before granting access. Rebuilding or reinstalling Update Desk
+may prompt another check. If you’re unsure, decline and use the app’s
+own updater. See [Apple’s privacy settings guide](https://support.apple.com/guide/mac-help/mchl211c911f/mac).
 
 **Updated** means the package left Homebrew’s outdated report. It doesn’t
 guarantee a particular installed version. Self-updating apps can have older
@@ -193,7 +203,8 @@ to exercise download measurement, cancellation, timeouts and installer
 safeguards. The Swift test runs the window controller with a simulated
 updater. The tests don’t open the app or upgrade packages.
 
-For bug reports, include your macOS version, Mac architecture, Homebrew
+Report non-sensitive bugs in [GitHub Issues](https://github.com/LMGLabs-ai/mac-update-desk/issues/new).
+Include your macOS version, Mac architecture, Homebrew
 version, steps to reproduce and the message shown. Omit personal paths,
 package inventories, tokens and raw logs. Follow [SECURITY.md](SECURITY.md)
 for sensitive reports.
@@ -205,9 +216,11 @@ Commit the tested source with local installation steps only. In a second
 commit, change only this README to add the one-line command and source
 link, both pointing to the full SHA of the source commit. From a clean
 checkout with both commits available, run
-`/usr/bin/python3 -I -B verify-release.py`. The check verifies the clone URL,
+`/usr/bin/python3 -I -B verify-release.py`. The check verifies the entire command,
 source link, pinned ancestor, version and build number. It also rejects
 nested installer commands and differences outside the README.
+For a stable release, omit the `Beta ` prefix. Before public distribution,
+verify that Issues and private security reporting are available to users.
 
 ## License
 

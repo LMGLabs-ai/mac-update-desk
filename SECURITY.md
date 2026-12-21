@@ -15,7 +15,9 @@ These checks do not validate ACLs, every helper, or changes between inspection
 and execution. Homebrew can still write caches and logs and access the network.
 Shell history and process lists may expose package names.
 
-The installer checks the same Homebrew paths and permissions as the updater.
+The installer uses the login account’s home directory and rejects a conflicting
+`HOME`. It checks the same Homebrew paths and permissions as the updater.
+On Apple silicon, use native processes. Rosetta sessions are rejected.
 Apple’s compiler and signing tools receive only the account home, user and
 login names, per-user temporary directory, system search path and locale.
 Homebrew also receives its binary directory and explicit settings including
@@ -37,7 +39,9 @@ speed estimate and does not stop an upgrade.
 Trust in Homebrew, its configuration, taps, dependencies and upstream
 publishers is required even for discovery. A short package name does not
 prove its origin. Check provenance separately. Cask upgrades request checksums
-and no forced app quitting. Checksums alone do not establish publisher identity.
+and no forced app quitting. If cask pin metadata is missing, the updater
+requires Homebrew 5.1.14 or newer and checks `brew list --cask --pinned`.
+Checksums alone do not establish publisher identity.
 The program does not request administrator access. Installers can execute
 code, change shared files or require authorization. Stop on unexpected prompts.
 
@@ -49,9 +53,13 @@ the tool requests termination of its process group, then attempts to stop
 survivors after two seconds. Detached or privileged installers can survive.
 A force-quit can bypass cleanup entirely. Check for active work before repeating an operation.
 
-Report security concerns privately through the hosting platform's private
-reporting channel when available. Do not post credentials, local inventories,
-machine paths or sensitive logs in public issues.
+## Reporting security concerns
+
+Use [GitHub’s private reporting form](https://github.com/LMGLabs-ai/mac-update-desk/security/advisories/new)
+when available. During private testing you can also reply privately to the
+maintainer who shared the test link. If neither route is available, open
+an issue requesting a private contact without describing the problem.
+Keep credentials, local inventories, machine paths and sensitive logs private.
 
 ## Installation and updates
 
@@ -65,8 +73,12 @@ This checks bundle integrity only. It does not authenticate a publisher or
 provide Apple notarization. The installer leaves existing copies in place
 and does not add any login items or automatic self-updates.
 
-If a GitHub link is unavailable, check that you have access to the repository.
 Never paste credentials into an install command, a bug report, or a chat.
+
+macOS may ask for App Management permission to replace other apps.
+Check the requesting app and the update you initiated in System Settings →
+Privacy & Security → App Management. A rebuilt ad hoc app may require a
+new decision. Decline unexpected requests and keep macOS protections enabled.
 
 ## Native window
 

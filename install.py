@@ -2,6 +2,7 @@
 from contextlib import suppress
 import os
 from pathlib import Path
+import pwd
 import runpy
 import signal
 import stat
@@ -13,19 +14,23 @@ import time
 
 def require_empty_slot(target):
     if os.path.lexists(target):
-        sys.exit(f"{target} already exists. Move it aside before installing again.")
+        sys.exit("~/Applications/Update Desk.app already exists. Move it aside before installing again.")
 
 
 def check_folder(apps):
     info = apps.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        sys.exit("Use an Applications folder owned by you, without symlinks or shared write access.")
+        sys.exit("Use an Applications folder owned by you, without symlinks or shared write access. "
+                 "In Finder, select ~/Applications and check Get Info → Sharing & Permissions.")
 
 
 def main():
     if sys.platform != "darwin" or os.getuid() == 0 or os.getuid() != os.geteuid():
         sys.exit("Run as your normal macOS account without sudo.")
-    apps = Path.home() / "Applications"
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if not home.is_absolute() or home.resolve() != Path.home().resolve():
+        sys.exit("HOME must match your account’s home folder. Retry from a normal Terminal session.")
+    apps = home / "Applications"
     target = apps / "Update Desk.app"
     if os.path.lexists(apps):
         check_folder(apps)
@@ -40,20 +45,20 @@ def main():
     except desk["Stop"] as error:
         sys.exit(str(error))
     if subprocess.run(["/usr/bin/xcrun", "--find", "swiftc"], env=env, timeout=30,
-                      stdout=subprocess.DEVNULL).returncode:
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         sys.exit("Apple’s Swift compiler is required. Check your Command Line Tools.")
     apps.mkdir(mode=0o700, exist_ok=True)
     check_folder(apps)
     require_empty_slot(target)
     print("Building Update Desk…", flush=True)
     build_and_install(source, target, env)
-    print(f"Installed {target}\nOpen Update Desk from Finder to check for updates.")
+    print("Installed ~/Applications/Update Desk.app\nOpen Update Desk from Finder to check for updates.")
 
 
 def build(source, tmp, env):
     command = ["/bin/zsh", "-f", str(source / "build-app.sh"), tmp]
     with subprocess.Popen(command, cwd=source, env=env, start_new_session=True,
-                          stdout=subprocess.PIPE, text=True) as proc:
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
         try:
             output, _ = proc.communicate(timeout=600)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
@@ -77,7 +82,8 @@ def build_and_install(source, target, env):
         if (staged.name != target.name or staged.parent.parent != Path(tmp)
                 or staged.parent.is_symlink() or staged.is_symlink() or not staged.is_dir()):
             sys.exit("Unexpected build output. Installation stopped.")
-        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True, env=env, timeout=30)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True, env=env,
+                       stderr=subprocess.DEVNULL, timeout=30)
         require_empty_slot(target)
         staged.rename(target)
 
@@ -101,5 +107,7 @@ if __name__ == "__main__":
         sys.exit("Installation interrupted. Check ~/Applications before retrying.")
     except subprocess.TimeoutExpired:
         sys.exit("Installation timed out. Check Apple’s Command Line Tools.")
-    except (OSError, subprocess.CalledProcessError) as error:
-        sys.exit(f"Installation failed. {error}")
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"Build or signature check failed (exit {error.returncode}). Check Apple’s Command Line Tools.")
+    except (OSError, KeyError, RuntimeError, UnicodeError):
+        sys.exit("Installation failed. Check your account, free space and access to ~/Applications.")

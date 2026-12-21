@@ -141,7 +141,7 @@ class DeskTests(unittest.TestCase):
     def test_unusual_tap_and_missing_cask_pin_are_held(self):
         data = json.loads(report("Team/Tap/Widget"))
         data["casks"] = [dict(name="app", installed_versions=["1"], current_version="2")]
-        self.assertEqual(desk.main([], lambda _: json.dumps(data)).count("review only"), 2)
+        self.assertEqual(desk.main([], lambda a: "Homebrew 5.0.0" if a == ["--version"] else json.dumps(data)).count("review only"), 2)
 
     def test_duplicate_inventory(self):
         data = json.loads(report())
@@ -196,6 +196,7 @@ class DeskTests(unittest.TestCase):
 
     @patch("desk.subprocess.check_output", return_value="/tmp/example")
     def test_preflight_and_environment(self, getconf):
+        getconf.side_effect = lambda args, **kw: "" if args[0] == "/usr/sbin/sysctl" else getconf.return_value
         for machine, expected in [("arm64", "/opt/homebrew"), ("x86_64", "/usr/local")]:
             with patch("desk.sys.platform", "darwin"), patch("desk.os.getuid", return_value=501), \
                     patch("desk.os.geteuid", return_value=501), patch("desk.os.uname") as uname, \
@@ -370,6 +371,19 @@ time.sleep(12)
             with self.assertRaises(desk.Stop):
                 desk.check_mode(SimpleNamespace(st_mode=mode, st_uid=owner), 501, 80, False)
 
+    def test_named_outdated_exit_one_requires_matching_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "brew"
+            binary.write_text('#!/bin/sh\nprintf "%s" "$REPORT"\nexit 1\n')
+            binary.chmod(0o700)
+            command = [str(binary), "outdated", "--json=v2", "--formula", "--", "widget"]
+            self.assertEqual(desk.execute(command, {"REPORT": report()}, 5), report())
+            for raw in ("invalid", report("unrelated"), '{"formulae":[],"casks":[]}'):
+                with self.subTest(raw=raw), self.assertRaises(desk.Stop):
+                    desk.execute(command, {"REPORT": raw}, 5)
+            with self.assertRaises(desk.Stop):
+                desk.execute(command[:3], {"REPORT": report()}, 5)
+
     def test_execute_result(self):
         self.assertEqual(desk.execute(["/bin/echo", "outdated"], {}, 5), "outdated\n")
         with self.assertRaisesRegex(desk.Stop, "exit 1"):
@@ -486,7 +500,7 @@ sys.exit(99)
             return ""
 
         rows = desk.window_request({"action": "scan"}, run)
-        result = desk.window_request({"action": "install", "selection": rows}, run)
+        result = desk.window_request({"action": "install", "selection": rows}, run)["results"]
         self.assertEqual(installed, ["broken", "widget", "app"])
         self.assertEqual([r["status"] for r in result], ["Skipped", "Failed", "Updated", "Updated"])
         self.assertIn("node", result[0]["detail"])
@@ -509,7 +523,7 @@ sys.exit(99)
             if "--dry-run" not in args:
                 raise desk.Stop("Timed out.")
 
-        result = desk.window_request({"action": "install", "selection": rows}, run)
+        result = desk.window_request({"action": "install", "selection": rows}, run)["results"]
         events = [json.loads(line) for line in self.output.getvalue().splitlines() if line.startswith("{")]
         self.assertEqual([(e["key"], e["stage"]) for e in events], [
             ("formula:widget", "Checking"), ("formula:widget", "Installing"),
@@ -521,12 +535,12 @@ sys.exit(99)
     def test_window_rechecks_after_dry_run_and_verifies_outcome(self):
         rows = desk.window_request({"action": "scan"}, lambda _: report())
         for responses, expected in [
-            ([report(), "", report(version="3")], "Skipped"),
+            ([report(), "", report(version="3"), report(version="3")], "Skipped"),
             ([report(), "", report(), "", report()], "Unverified"),
             ([report(), "", report(), "", "{}"], "Unverified"),
         ]:
             replies = iter(responses)
-            result = desk.window_request({"action": "install", "selection": rows}, lambda _: next(replies))
+            result = desk.window_request({"action": "install", "selection": rows}, lambda _: next(replies))["results"]
             self.assertEqual(result[0]["status"], expected)
 
     def test_download_snapshot_filters_files(self):
@@ -693,7 +707,7 @@ time.sleep(10)
                 data["formulae"] = []
 
         rows = desk.window_request({"action": "scan"}, run)
-        results = desk.window_request({"action": "install", "selection": rows}, run)
+        results = desk.window_request({"action": "install", "selection": rows}, run)["results"]
         self.assertEqual(upgraded, ["parent"])
         self.assertEqual(results[1]["status"], "Skipped")
         self.assertIn("dependency", results[1]["detail"])
@@ -771,3 +785,75 @@ sys.exit(int(sys.argv[2]))
         for text in [summary, self.output.getvalue()]:
             self.assertIn("[review only]", text)
             self.assertIn("Homebrew has pinned this version", text)
+
+    def test_fatal_stop_never_runs_another_command(self):
+        data = json.loads(report("one"))
+        data["formulae"].extend(json.loads(report(n))["formulae"][0] for n in ("two", "three"))
+        stopped = False
+
+        def run(args):
+            nonlocal stopped
+            self.assertFalse(stopped, "Unexpected command after timeout")
+            if args[0] == "outdated":
+                return json.dumps(data)
+            if args[-1] == "two" and "--dry-run" not in args:
+                stopped = True
+                raise desk.Stop("Upgrade timed out.")
+
+        rows = desk.window_request(dict(action="scan"), run)
+        batch = desk.window_request(dict(action="install", selection=rows), run)
+        self.assertIsNone(batch["inventory"])
+        self.assertIn("timed out", batch["error"])
+        self.assertEqual([r["status"] for r in batch["results"]], ["Unverified", "Failed", "Skipped"])
+
+    def test_batch_refresh_reuses_final_report_and_targets_rechecks(self):
+        calls = []
+        def run(args):
+            calls.append(args)
+            if args[0] == "outdated":
+                return report("later") if len(calls) == 5 else report()
+        rows = desk.window_request(dict(action="scan"), lambda _: report())
+        batch = desk.window_request(dict(action="install", selection=rows), run)
+        self.assertEqual(calls[2], ["outdated", "--json=v2", "--formula", "--", "widget"])
+        self.assertEqual(batch["inventory"][0]["key"], "formula:later")
+        self.assertEqual(batch["results"][0]["status"], "Updated")
+        self.assertEqual(len(calls), 5)
+
+    def test_missing_cask_pin_uses_verified_fallback(self):
+        data = dict(formulae=[], casks=[dict(name=n, installed_versions=["1"], current_version="2")
+                                      for n in ("app", "fixed")])
+        def run(args):
+            if args[0] == "outdated":
+                return json.dumps(data)
+            if args == ["--version"]:
+                return "Homebrew 7.0.21-202-g69cd2e8\n"
+            self.assertEqual(args, ["list", "--cask", "--pinned"])
+            return "fixed\n"
+
+        data["casks"].append(dict(name="explicit", installed_versions=["1"], current_version="2", pinned=True))
+        rows = desk.scan(run)
+        self.assertTrue(rows["cask:explicit"].held)
+        self.assertFalse(rows["cask:app"].held)
+        self.assertTrue(rows["cask:fixed"].held)
+        legacy = desk.scan(lambda args: "Homebrew 4.6.0" if args == ["--version"] else json.dumps(data))
+        self.assertTrue(legacy["cask:app"].held)
+        self.assertIn("brew update", legacy["cask:app"].reason)
+
+    def test_scan_interruption_never_warns_about_installers(self):
+        def cancel(args):
+            raise KeyboardInterrupt
+        for args in ([], ["--pick"], ["--auto", "formula:widget"]):
+            with self.assertRaisesRegex(desk.Stop, "Scan interrupted. Nothing updated"):
+                desk.main(args, cancel)
+
+    def test_rosetta_stops_before_checking_intel_homebrew(self):
+        with patch("desk.os.uname", return_value=SimpleNamespace(machine="x86_64")), \
+                patch("desk.subprocess.check_output", return_value="1\n"), \
+                patch("desk.check_binary") as check, self.assertRaisesRegex(desk.Stop, "Rosetta"):
+            desk.preflight()
+        check.assert_not_called()
+
+    def test_app_management_message_is_sanitized(self):
+        message = desk.upgrade_reason("Operation not permitted: /private/data", 1)
+        self.assertIn("App Management", message)
+        self.assertNotIn("private", message)

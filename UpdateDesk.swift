@@ -7,10 +7,14 @@ struct Package: Codable, Identifiable {
     var id: String { key }
     var app: Bool { key.hasPrefix("cask:") }
     var token: String { String(key.drop(while: { $0 != ":" }).dropFirst()) }
-    var name: String {
+    var name: String { Self.displayName(key) }
+
+    static func displayName(_ key: String) -> String {
+        let token = String(key.drop(while: { $0 != ":" }).dropFirst())
+        let app = key.hasPrefix("cask:")
         let names = ["visual-studio-code": "Visual Studio Code", "vlc": "VLC", "iterm2": "iTerm",
                      "1password-cli": "1Password CLI", "gcloud-cli": "Google Cloud CLI",
-                     "openclaw": "OpenClaw", "git": "Git", "node": "Node.js", "ffmpeg": "FFmpeg"]
+                     "git": "Git", "node": "Node.js", "ffmpeg": "FFmpeg"]
         return names[token] ?? (app ? token.replacingOccurrences(of: "-", with: " ").capitalized : token)
     }
     // Snapshot icons once per scan. They never go back to the helper.
@@ -34,6 +38,12 @@ struct Package: Codable, Identifiable {
 struct Outcome: Decodable, Identifiable {
     let key, status, detail: String
     var id: String { key }
+}
+
+struct BatchReport: Decodable {
+    let results: [Outcome]
+    let inventory: [Package]?
+    let error: String?
 }
 
 struct UpdateEvent: Decodable {
@@ -161,6 +171,13 @@ final class Desk: ObservableObject {
     var busy: Bool { !activity.isEmpty }
     var picks: [Package] { rows.filter { !$0.held && selected.contains($0.key) }.sorted { !$0.app && $1.app } }
 
+    private func display(_ packages: [Package]) {
+        var items = packages
+        for index in items.indices { items[index].loadIcon() }
+        rows = items
+        checked = Date()
+    }
+
     func run(_ approved: [Package]? = nil) async {
         guard !busy, !Lifecycle.busy else { return }
         let installing = approved != nil
@@ -183,32 +200,32 @@ final class Desk: ObservableObject {
             activity = "Checking selected versions…"
             do {
                 let report = try await invoke(Request(action: "install", selection: approved, includeSelfUpdating: includeSelfUpdating))
-                let results = try JSONDecoder().decode([Outcome].self, from: Data(report.utf8))
-                guard results.map(\.key).sorted() == approved.map(\.key).sorted() else {
+                let batch = try JSONDecoder().decode(BatchReport.self, from: Data(report.utf8))
+                guard batch.results.map(\.key).sorted() == approved.map(\.key).sorted() else {
                     throw Failure(message: "The updater returned incomplete results.")
                 }
-                outcomes = results
+                outcomes = batch.results
+                if let inventory = batch.inventory, batch.error == nil {
+                    display(inventory)
+                } else {
+                    rows = []
+                    checked = nil
+                    stopTitle = "Queue stopped"
+                    error = (batch.error ?? "Verification stopped.") + " Check active installers before scanning again."
+                }
             } catch {
                 if !stopping {
                     self.error = (error as? Failure)?.message ?? "Couldn’t confirm the update results."
                 }
                 // An installer may still be active if the helper exited unexpectedly.
                 stopped()
-                return
             }
-            // The next helper only scans. Stopping it cannot interrupt a finished batch.
-            queue = []
-            events = [:]
-            rows = []
-            checked = nil
+            return
         }
-        activity = installing ? "Refreshing update list…" : "Checking Homebrew…"
+        activity = "Checking Homebrew…"
         do {
             let report = try await invoke(Request(action: "scan", selection: nil, includeSelfUpdating: includeSelfUpdating))
-            var packages = try JSONDecoder().decode([Package].self, from: Data(report.utf8))
-            for index in packages.indices { packages[index].loadIcon() }
-            rows = packages
-            checked = Date()
+            display(try JSONDecoder().decode([Package].self, from: Data(report.utf8)))
         } catch {
             if stopping {
                 stopped()
@@ -360,6 +377,7 @@ struct UpdateQueue: View {
         case "Updated": return "checkmark.circle.fill"
         case "Failed", "Unverified": return "exclamationmark.triangle"
         case "Skipped": return "forward.end"
+        case "Interrupted": return "stop.circle"
         case "Pending": return "clock"
         default: return "circle"
         }
@@ -466,7 +484,7 @@ struct Dashboard: View {
                     Text(desk.activity).font(.callout).monospacedDigit().lineLimit(2)
                 } else {
                     let eligible = Set(visible.filter { !$0.held && !($0.app && desk.includeSelfUpdating) }.map(\.key))
-                    Button(desk.includeSelfUpdating ? "Select visible tools" : (desk.search.isEmpty ? "Select All" : "Select Visible")) {
+                    Button(desk.includeSelfUpdating ? (desk.search.isEmpty ? "Select all tools" : "Select visible tools") : (desk.search.isEmpty ? "Select All" : "Select Visible")) {
                         desk.selected.formUnion(eligible)
                     }.disabled(eligible.isSubset(of: desk.selected))
                     Text(desk.selected.isEmpty ? "No updates selected" : "\(desk.selected.count) selected").foregroundStyle(.secondary)
@@ -511,10 +529,14 @@ struct Dashboard: View {
                         ForEach(desk.outcomes.sorted { ($0.status == "Updated" ? 1 : 0) < ($1.status == "Updated" ? 1 : 0) }) { result in
                             Divider()
                             HStack {
-                                Text(result.key).fontWeight(.semibold)
+                                VStack(alignment: .leading) {
+                                    Text(Package.displayName(result.key)).fontWeight(.semibold)
+                                    Text(result.key).font(.caption).foregroundStyle(.secondary)
+                                }
                                 Spacer()
                                 Text(result.status).fontWeight(.medium)
-                                    .foregroundStyle(result.status == "Updated" ? Color.green : Color.orange)
+                                    .foregroundStyle(result.status == "Updated" ? Color.green :
+                                        (result.status == "Skipped" ? Color.secondary : Color.orange))
                             }
                             Text(result.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }

@@ -30,9 +30,11 @@ PLIST
         self.readme.write_text("**Beta 0.2.1 (build 3)**\n")
         self.pin = self.snapshot()
         self.url = "https://github.com/LMGLabs-ai/mac-update-desk"
-        self.command = (f'[source]({self.url}/tree/{self.pin})\n'
-                        f'(d=$(/usr/bin/mktemp -d) && /usr/bin/git clone -qn {self.url}.git "$d" && '
-                        f'/usr/bin/git -C "$d" checkout -q --detach {self.pin} && /usr/bin/python3 -I "$d/install.py")\n')
+        self.command = f"""[source]({self.url}/tree/{self.pin})
+```sh
+(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn {self.url}.git "$d" && /usr/bin/git -C "$d" checkout -q --detach {self.pin} && /usr/bin/python3 -I "$d/install.py")
+```
+"""
 
     def git(self, *args):
         return subprocess.check_output(["/usr/bin/git", *args], cwd=self.root, env=self.env,
@@ -42,8 +44,8 @@ PLIST
         self.git("add", ".")
         return self.git("commit-tree", self.git("write-tree"), *parents, "-m", "fixture")
 
-    def verify(self, command=None, version="0.2.1", build="3", related=True):
-        self.readme.write_text(f"**Beta {version} (build {build})**\n" + (command or self.command))
+    def verify(self, command=None, version="0.2.1", build="3", related=True, label="Beta "):
+        self.readme.write_text(f"**{label}{version} (build {build})**\n" + (command or self.command))
         head = self.snapshot("-p", self.pin) if related else self.snapshot()
         self.git("update-ref", "HEAD", head)
         return subprocess.run([sys.executable, "-I", "-B", "verify-release.py"], cwd=self.root,
@@ -53,6 +55,17 @@ PLIST
         result = self.verify()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(self.pin, result.stdout)
+
+    def test_release_without_beta_label(self):
+        result = self.verify(label="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejects_altered_install_steps(self):
+        for token in ("mktemp -d", "trap ", "unset SDKROOT", "-I ", "/install.py"):
+            with self.subTest(token=token):
+                result = self.verify(self.command.replace(token, "changed"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("clone", result.stderr)
 
     def test_rejects_other_clone_url(self):
         result = self.verify(self.command.replace(self.url + ".git", "https://example.invalid/repo.git"))

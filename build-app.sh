@@ -1,6 +1,14 @@
 #!/bin/zsh -f
 set -eu
 cd -- "${0:A:h}"
+arch=$(/usr/bin/uname -m)
+if [[ $arch == x86_64 ]]; then
+    translated=$(/usr/sbin/sysctl -in sysctl.proc_translated)
+    if [[ -n $translated && $translated != 0 ]]; then
+        print -u2 'Reopen Terminal in native Apple silicon mode before building. Rosetta is unsupported.'
+        exit 1
+    fi
+fi
 parent=${1:-"$PWD/build"}
 mkdir -p -- "$parent"
 out=$(/usr/bin/mktemp -d "$parent/local.XXXXXXXX")
@@ -15,16 +23,17 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>Desk.icns</string>
 <key>CFBundleName</key><string>Update Desk</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>3</string>
-<key>CFBundleShortVersionString</key><string>0.2.1</string>
+<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>0.2.2</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 LMGLabs.ai</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-/usr/bin/xcrun swiftc -parse-as-library -target "$(/usr/bin/uname -m)-apple-macos13.0" UpdateDesk.swift -o "$app/Contents/MacOS/UpdateDesk"
+/usr/bin/xcrun swiftc -parse-as-library -target "${arch}-apple-macos13.0" UpdateDesk.swift -o "$app/Contents/MacOS/UpdateDesk" >&2
 mkdir "$out/Desk.iconset"
-/usr/bin/xcrun swift AppIcon.swift "$out/Desk.iconset"
-/usr/bin/iconutil -c icns "$out/Desk.iconset" -o "$app/Contents/Resources/Desk.icns"
-/usr/bin/codesign --force --sign - "$app"
-/usr/bin/codesign --verify --strict "$app"
+/usr/bin/xcrun swift AppIcon.swift "$out/Desk.iconset" >&2
+/usr/bin/iconutil -c icns "$out/Desk.iconset" -o "$app/Contents/Resources/Desk.icns" >&2
+/usr/bin/codesign --force --sign - "$app" >&2
+/usr/bin/codesign --verify --strict "$app" >&2
 print -r -- "$app"
