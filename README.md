@@ -12,14 +12,14 @@ You can also run a report or update an explicit list from Terminal.
 
 You’ll need [Homebrew](https://brew.sh/) installed under your own account and
 Apple’s Command Line Tools or Xcode with Swift, Git and `/usr/bin/python3`
-(3.9 or newer). Use a native Terminal on Apple silicon. While the repository
-is private, Git needs HTTPS access to it through your GitHub account.
+(3.9 or newer). Use a native Terminal on Apple silicon. If GitHub requires
+sign-in, use an account with HTTPS access to this repository.
 
-Copy this **one line** into Terminal. It checks out the [pinned beta source](https://github.com/LMGLabs-ai/mac-update-desk/tree/71c34f553497172eb777ac4ecaf9c7b5ea02af3b)
-in a temporary directory before running the installer.
+Copy this **one line** into Terminal. It checks out the [pinned beta source](https://github.com/LMGLabs-ai/mac-update-desk/tree/c1d1ce4a473a805b4f15adeae04d1bb8237bcaf3)
+in a temporary directory, runs the installer, then cleans up that directory.
 
 ```sh
-(d=$(mktemp -d) && git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && git -C "$d" checkout -q --detach 71c34f553497172eb777ac4ecaf9c7b5ea02af3b && /usr/bin/python3 -I "$d/install.py")
+(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && git -C "$d" checkout -q --detach c1d1ce4a473a805b4f15adeae04d1bb8237bcaf3 && /usr/bin/python3 -I "$d/install.py")
 ```
 
 Already have a reviewed checkout? Run `/usr/bin/python3 -I install.py` from its root.
@@ -34,17 +34,24 @@ isn’t notarized. Leave macOS security protections in place.
 `/usr/bin/python3 --version` work in Terminal.
 
 **To reinstall**, quit Update Desk and move the existing app aside first.
-**To uninstall**, move Update Desk from your Applications folder to the Trash.
+**To uninstall**, move `~/Applications/Update Desk.app` to the Trash.
 Removing the app leaves packages managed by Homebrew in place.
 
 ## First run
 
 1. Open **Update Desk** from Spotlight or Finder. The first scan lists only
    Homebrew packages. App Store apps, macOS updates and other software
-   managers are outside its scope.
+   managers are outside its scope. **Check again** uses local metadata.
+   Update Desk disables automatic Homebrew refreshes. To get newer package
+   information, run `brew update` in Terminal first. This can change Homebrew
+   and its taps.
 2. Search for a package, or choose **Select All** to include every eligible
    app and developer tool. With a search active, **Select Visible** adds
    matching items and keeps earlier selections. **Why?** explains locked rows.
+   The window uses Homebrew’s standard scan by default. To see additional
+   apps, enable **Include apps that may update themselves**. This clears
+   the selection and rescans. In this mode only tools can be selected in
+   bulk. Compare each app’s version on disk before selecting it individually.
 3. Choose **Review updates**. Check the full list, including any selections
    hidden by search. **Cancel** here to test the interface without installing.
 4. To try a real update, start with one familiar package. Save your work,
@@ -60,6 +67,11 @@ Removing the app leaves packages managed by Homebrew in place.
 | Downloading and installing | One item runs at a time. Speed estimates include dependencies. Cached or short downloads may finish between samples. |
 | Awaiting verification | The upgrade command finished. A final scan checks whether the package is still outdated. |
 | Results | **Last batch** shows updated, skipped, failed and unverified items until you close the window. |
+
+During a scan or update, the window stays open. Choose **Stop scan** or
+**Stop queue** to interrupt it. Confirm **Stop updates** only if needed.
+The current operation may leave partial changes. Previously completed
+updates stay installed. Check for running installers before rescanning.
 
 The progress bar counts processed items, including skips and failures.
 A blocked package can be skipped while the queue continues. A timeout or a
@@ -93,7 +105,7 @@ From a reviewed local checkout, run the interactive picker in Terminal with
 
 The report uses Homebrew's available metadata. Automatic Homebrew self-update
 is disabled. Refresh metadata separately with `brew update` when appropriate.
-That command can change Homebrew and taps. A greedy scan includes self-updating
+That command can change Homebrew and taps. Terminal scans include self-updating
 casks, whose installed receipts can differ from the app on disk.
 
 ## Batch and automatic updates
@@ -112,7 +124,8 @@ with exact IDs you trust from your own report.
   future major releases. Use absolute paths in a scheduler and avoid overlapping jobs.
 - Neither command upgrades everything. Pinned entries, qualified tap names,
   unknown cask pin status, nonstandard names, versions with spaces,
-  latest or HEAD builds and already installed targets are review only.
+  unusual version strings, latest or HEAD builds and already installed targets
+  are review only.
   Use each ID once. The picker exits without prompting if every item is held.
 - Homebrew manages dependencies, builds and binary downloads. This tool
   does not cover other apps, the App Store, macOS or other package managers.
