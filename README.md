@@ -4,9 +4,9 @@
 Compare installed and available versions, then follow each update through the queue.
 You can also run a report or update an explicit list from Terminal.
 
-**Beta 0.2.4 (build 6)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
+**Beta 0.2.5 (build 7)** · macOS 13+ · SwiftUI & Python · [MIT license](LICENSE)
 
-[Install](#install) · [Try it safely](#first-run) · [Terminal](#terminal-launcher) · [Security](SECURITY.md) · [Development](#development)
+[Install](#install) · [Update Desk updates](#updating-update-desk) · [Try it safely](#first-run) · [Terminal](#terminal-launcher) · [Security](SECURITY.md) · [Development](#development)
 
 ## Install
 
@@ -32,21 +32,9 @@ choose HTTPS and allow Git to use your sign-in. Keep passwords and tokens
 out of the install command. If you prefer, download the reviewed source ZIP
 while signed in, extract it and use the local instructions below.
 
-Review the [pinned source](https://github.com/LMGLabs-ai/mac-update-desk/tree/408dce3ececf2f0dce9696746b2478a0bf5af871)
-before pasting this **one line** into Terminal (zsh or bash). It checks out that revision
-in a temporary folder, runs its installer and removes the checkout on exit.
-It clears custom SDK and toolchain settings inside the command so Apple’s
-Git and Python launchers can find the default developer tools.
-The pinned README contains local instructions only. The app and installer
-are identical in both revisions.
-
-```sh
-(d=$(/usr/bin/mktemp -d) && trap '/bin/rm -rf -- "$d"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && trap 'exit 129' HUP && unset SDKROOT DEVELOPER_DIR TOOLCHAINS SWIFT_EXEC && /usr/bin/git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && /usr/bin/git -C "$d" checkout -q --detach 408dce3ececf2f0dce9696746b2478a0bf5af871 && /usr/bin/python3 -I "$d/install.py")
-```
-
 To install from a local checkout, review [the installer](install.py),
-[build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift)
-and [updater](desk.py). From the root of this checkout, run
+[build script](build-app.sh), [app](UpdateDesk.swift), [icon generator](AppIcon.swift),
+[Homebrew helper](desk.py) and [app updater](self_update.py). From the root of this checkout, run
 `/usr/bin/python3 -I install.py`.
 
 Before creating an Applications folder, the installer checks the developer
@@ -75,6 +63,29 @@ folder.
 **To reinstall**, quit Update Desk and move the existing app aside first.
 **To uninstall**, move `~/Applications/Update Desk.app` to the Trash.
 Removing the app leaves packages managed by Homebrew in place.
+
+## Updating Update Desk
+
+1. Open the copy in **~/Applications**. Choose **Check for Updates…** in
+   the window or the Update Desk menu. **Check again** refreshes the list
+   of Homebrew packages separately.
+2. Read the signed release notes, compare the versions and, if you like,
+   follow **Review source on GitHub**. Choose **Not now** to leave the
+   installed copy unchanged.
+3. **Install and Restart** verifies the release again, builds it locally,
+   keeps the previous copy and reopens Update Desk. No Homebrew packages
+   are upgraded. Keep the window open while it builds.
+
+App checks are manual and need GitHub access over HTTPS. For a private
+repository, configure Git sign-in as described above. Beta builds can
+receive newer beta and stable versions. Stable builds only check stable
+versions. Copies older than 0.2.5 need one manual reinstall first.
+
+To restore the previous version, quit Update Desk and move the current
+app aside. In the latest **Update Desk Backup** folder under
+**~/Applications**, rename **Update Desk.app.backup** to **Update Desk.app**
+and move it back to **~/Applications**. Old backup folders can be moved
+to the Trash once you are satisfied with the new version.
 
 ## First run
 
@@ -243,6 +254,14 @@ nested installer commands and differences outside the README.
 For a stable release, omit the beta label in both revisions. Verify Issues
 before publication. Enable and check private security reporting when the
 repository becomes public.
+
+For each release increase both the three-part version and build number.
+Set the bundle’s UpdateDeskBeta flag to match the README. Create an SSH-signed
+annotated Git tag on the verified release commit using the designated release
+key. Use vX.Y.Z-beta for a beta or vX.Y.Z for a stable version. The tag message
+is the plain-text release note shown before installation. Verify the signature
+with the bundled release-signers file. Push the tag only when that release
+is ready to be offered to users. Never move an existing release tag.
 
 ## License
 

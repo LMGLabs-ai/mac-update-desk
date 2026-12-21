@@ -119,6 +119,31 @@ struct WindowTests {
         await incomplete.run(Array(items.reversed()))
         precondition(incomplete.showingResults && incomplete.error.contains("incomplete results"))
         precondition(incomplete.outcomes.map(\.key) == Array(items.reversed()).map(\.key))
+        // The updater must show notes before it can submit the exact reviewed tag.
+        try #"""
+        import json, sys
+        if len(sys.argv) == 1:
+            print(json.dumps(dict(current="0.2.4", release=dict(version="0.2.5", beta=True,
+                  tagID="a"*40, commit="b"*40, notes="Test notes"))))
+        elif sys.argv[1:] == ["a"*40]:
+            print(json.dumps(dict(installed=True)))
+        else:
+            sys.exit(2)
+        """#.write(to: script, atomically: true, encoding: .utf8)
+        let updater = Desk(appScript: script)
+        await updater.checkApp(install: true)
+        precondition(!updater.showAppUpdate && !updater.busy)
+        await updater.checkApp()
+        precondition(updater.showAppUpdate && updater.appReport?.release?.notes == "Test notes")
+        precondition(updater.appReport?.current == "0.2.4" && !updater.busy)
+        await updater.checkApp(install: true)
+        precondition(updater.appReport?.installed == true && !updater.busy && !Lifecycle.busy)
+        try #"print('{"current":"0.2.5","release":null}')"#.write(to: script, atomically: true, encoding: .utf8)
+        await updater.checkApp()
+        precondition(updater.appReport?.current == "0.2.5" && updater.appReport?.release == nil)
+        try #"import sys; print('{"error":"Signature failed."}'); sys.exit(1)"#.write(to: script, atomically: true, encoding: .utf8)
+        await updater.checkApp()
+        precondition(updater.appError == "Signature failed." && updater.appReport == nil)
         print("Window tests passed")
     }
 }

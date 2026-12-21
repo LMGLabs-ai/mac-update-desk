@@ -22,6 +22,7 @@ class ReleaseTests(unittest.TestCase):
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleVersion</key><string>3</string>
+<key>UpdateDeskBeta</key><true/>
 <key>CFBundleShortVersionString</key><string>0.2.1</string>
 </dict></plist>
 PLIST
@@ -79,9 +80,17 @@ PLIST
         self.assertNotEqual(self.verify().returncode, 0)
 
     def test_release_without_beta_label(self):
+        script = self.root / "build-app.sh"
+        script.write_text(script.read_text().replace("<true/>", "<false/>"))
         self.change_source("**0.2.1 (build 3)**\n")
         result = self.verify(label="")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejects_incorrect_bundle_channel(self):
+        self.change_source("**0.2.1 (build 3)**\n")
+        result = self.verify(label="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("channel", result.stderr)
 
     def test_rejects_altered_install_steps(self):
         for token in ("mktemp -d", "trap ", "unset SDKROOT", "-I ", "/install.py"):

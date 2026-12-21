@@ -46,6 +46,16 @@ struct BatchReport: Decodable {
     let error: String?
 }
 
+struct AppReport: Decodable {
+    struct Release: Decodable {
+        let version, notes, tagID, commit: String
+        let beta: Bool
+    }
+    let current: String?
+    let release: Release?
+    let installed: Bool?
+}
+
 struct UpdateEvent: Decodable {
     let key, stage: String
     let rate: Int64?
@@ -109,8 +119,48 @@ struct WindowGuard: NSViewRepresentable {
 final class Desk: ObservableObject {
     private let script: URL?
 
-    init(script: URL? = Bundle.main.url(forResource: "desk", withExtension: "py")) {
+    private let appScript: URL?
+    @Published var showAppUpdate = false
+    @Published private(set) var appReport: AppReport?
+    @Published private(set) var appError = ""
+    @Published var restartFailed = false
+
+    init(script: URL? = Bundle.main.url(forResource: "desk", withExtension: "py"),
+         appScript: URL? = Bundle.main.url(forResource: "self_update", withExtension: "py")) {
         self.script = script
+        self.appScript = appScript
+    }
+
+    var canCheckApp: Bool {
+        !busy && !showAppUpdate && review.isEmpty && !showingResults && explanation == nil
+    }
+
+    func checkApp(install: Bool = false) async {
+        guard !busy, !Lifecycle.busy else { return }
+        let tag = appReport?.release?.tagID
+        if install && (!showAppUpdate || tag == nil) { return }
+        Lifecycle.busy = true
+        activity = install ? "Verifying and building Update Desk…" : "Checking for Update Desk releases…"
+        appError = ""
+        restartFailed = false
+        appReport = nil
+        showAppUpdate = true
+        defer {
+            Lifecycle.busy = false
+            activity = ""
+        }
+        do {
+            let args = install ? [tag].compactMap { $0 } : []
+            let output = try await invoke(appArguments: args)
+            let report = try JSONDecoder().decode(AppReport.self, from: Data(output.utf8))
+            guard install ? report.installed == true : report.current != nil else {
+                throw Failure(message: "Couldn’t confirm the Update Desk version.")
+            }
+            appReport = report
+        } catch {
+            appError = (error as? HelperError)?.error ?? (error as? Failure)?.message
+                ?? "Couldn’t verify Update Desk. Check your connection and try again."
+        }
     }
 
     @Published var search = ""
@@ -248,19 +298,19 @@ final class Desk: ObservableObject {
     struct HelperError: Decodable, Error { let error: String }
     struct Failure: Error { let message: String }
 
-    private func invoke(_ request: Request) async throws -> String {
-        guard let script else {
+    private func invoke(_ request: Request? = nil, appArguments: [String] = []) async throws -> String {
+        guard let script = request == nil ? appScript : self.script else {
             throw HelperError(error: "The updater is missing. Rebuild Update Desk.")
         }
         let input = Pipe(), output = Pipe(), process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-I", "-B", script.path, "--window"]
+        process.arguments = ["-I", "-B", script.path] + (request == nil ? appArguments : ["--window"])
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
         process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "en_US.UTF-8"]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        let data = try JSONEncoder().encode(request)
+        let data = try request.map { try JSONEncoder().encode($0) } ?? Data()
         do { try process.run() } catch {
             throw HelperError(error: "Couldn’t start Python. Check Apple’s Command Line Tools.")
         }
@@ -280,7 +330,7 @@ final class Desk: ObservableObject {
         do {
             for try await line in output.fileHandleForReading.bytes.lines {
                 last = line
-                if request.action == "install", line.hasPrefix("{"),
+                if request?.action == "install", line.hasPrefix("{"),
                    let event = try? JSONDecoder().decode(UpdateEvent.self, from: Data(line.utf8)),
                    let item = queue.first(where: { $0.key == event.key }) {
                     events[event.key] = event
@@ -305,7 +355,7 @@ final class Desk: ObservableObject {
         guard process.terminationStatus == 0 else {
             let failure = try? JSONDecoder().decode(HelperError.self, from: Data(last.utf8))
             // Only a clean rejection before the first queue event rules out partial work.
-            if request.action == "install", events.isEmpty, readFailure == nil,
+            if request?.action == "install", events.isEmpty, readFailure == nil,
                process.terminationReason == .exit, process.terminationStatus == 1, let failure {
                 throw failure
             }
@@ -396,6 +446,76 @@ struct UpdateQueue: View {
     }
 }
 
+struct AppUpdateSheet: View {
+    @ObservedObject var desk: Desk
+
+    private func restart() {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { app, _ in
+            Task { @MainActor in
+                if app != nil { NSApp.terminate(nil) }
+                else { desk.restartFailed = true }
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52)
+                VStack(alignment: .leading) {
+                    Text("Update Desk").font(.title2.bold())
+                    Text("App updates").foregroundStyle(.secondary)
+                }
+            }
+            if desk.busy {
+                ProgressView(desk.activity).controlSize(.small)
+                Text("Keep this window open. Building a new version can take several minutes.")
+                    .foregroundStyle(.secondary)
+            } else if !desk.appError.isEmpty {
+                Label(desk.appError, systemImage: "exclamationmark.triangle")
+            } else if desk.appReport?.installed == true {
+                Text(desk.restartFailed ? "Update installed. Quit and reopen Update Desk from ~/Applications." :
+                        "Update installed. Restarting…")
+            } else if let report = desk.appReport, let current = report.current {
+                if let release = report.release {
+                    Text("Version \(current) → \(release.version)\(release.beta ? " beta" : "")").font(.headline)
+                    Label("Verified release signature", systemImage: "checkmark.seal").foregroundStyle(.green)
+                    ScrollView {
+                        Text(verbatim: release.notes).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    }.frame(maxHeight: 140)
+                    if let url = URL(string: "https://github.com/LMGLabs-ai/mac-update-desk/tree/" + release.commit) {
+                        Link("Review source on GitHub", destination: url)
+                    }
+                    Text("Builds locally, saves the previous copy in ~/Applications, then restarts Update Desk. No Homebrew packages will be updated.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("You’re up to date").font(.headline)
+                    Text("Update Desk \(current) is installed.")
+                }
+            }
+            if !desk.busy {
+                HStack {
+                    Spacer()
+                    Button(desk.appReport?.release == nil ? "Done" : "Not now") {
+                        desk.showAppUpdate = false
+                    }.keyboardShortcut(.cancelAction)
+                    if desk.appReport?.release != nil {
+                        Button("Install and Restart") {
+                            Task {
+                                await desk.checkApp(install: true)
+                                if desk.appReport?.installed == true { restart() }
+                            }
+                        }.buttonStyle(.borderedProminent)
+                    }
+                }.controlSize(.large)
+            }
+        }.padding(24).frame(width: 460).fixedSize(horizontal: false, vertical: true)
+            .interactiveDismissDisabled(desk.busy)
+    }
+}
+
 struct Dashboard: View {
     @ObservedObject var desk: Desk
     private var visible: [Package] {
@@ -459,7 +579,13 @@ struct Dashboard: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(headline).font(.system(size: 27, weight: .bold))
+                            HStack {
+                                Text(headline).font(.system(size: 27, weight: .bold))
+                                Spacer()
+                                Button("Check for Updates…") { Task { await desk.checkApp() } }
+                                    .help("Check for a newer version of Update Desk")
+                                    .disabled(!desk.canCheckApp)
+                            }
                             if let date = desk.checked {
                                 Text("Checked \(date.formatted(date: .omitted, time: .shortened)) · \(desk.rows.count - available) for review")
                                     .foregroundStyle(.secondary)
@@ -503,11 +629,11 @@ struct Dashboard: View {
                     if !desk.selected.isEmpty { Button("Clear") { desk.selected.removeAll() }.buttonStyle(.link) }
                 }
                 Spacer()
-                if desk.busy {
+                if desk.busy && !desk.showAppUpdate {
                     Button(desk.queue.isEmpty ? "Stop scan" : "Stop queue") {
                         if desk.queue.isEmpty { desk.stop() } else { desk.confirmStop = true }
                     }.disabled(desk.stopping || desk.running == nil)
-                } else {
+                } else if !desk.busy {
                     Button("Review updates") { desk.review = desk.picks }.buttonStyle(.borderedProminent)
                         .controlSize(.large).disabled(desk.selected.isEmpty)
                 }
@@ -532,6 +658,7 @@ struct Dashboard: View {
         .alert("Why is this locked?", isPresented: Binding(get: { desk.explanation != nil }, set: { if !$0 { desk.explanation = nil } })) {
             Button("OK") { desk.explanation = nil }
         } message: { Text(desk.explanation?.reason ?? "") }
+        .sheet(isPresented: $desk.showAppUpdate) { AppUpdateSheet(desk: desk) }
         .sheet(isPresented: $desk.showingResults) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Update results").font(.title2.bold())
@@ -591,6 +718,12 @@ struct UpdateDesk: App {
     @StateObject private var desk = Desk()
     var body: some Scene {
         Window("Update Desk", id: "desk") { Dashboard(desk: desk) }.defaultSize(width: 740, height: 720)
+            .commands {
+                CommandGroup(after: .appInfo) {
+                    Button("Check for Updates…") { Task { await desk.checkApp() } }
+                        .disabled(!desk.canCheckApp)
+                }
+            }
     }
 }
 #endif

@@ -23,6 +23,8 @@ def verify_version(readme):
     versions = re.findall(r"^\*\*(Beta )?([0-9.]+) \(build ([0-9]+)\)\*\*", readme, re.M)
     if len(versions) != 1 or versions[0][1:] != (info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")):
         sys.exit("README version and build must match the app bundle.")
+    if info.get("UpdateDeskBeta") is not bool(versions[0][0]):
+        sys.exit("Beta label must match the app update channel.")
     return versions[0][0]
 
 

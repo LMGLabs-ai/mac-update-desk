@@ -82,15 +82,20 @@ def build(source, tmp, env):
         return Path(output.rstrip("\n"))
 
 
+def verified_build(source, tmp, target, env):
+    staged = build(source, tmp, env)
+    if (staged.name != target.name or staged.parent.parent != Path(tmp)
+            or staged.parent.is_symlink() or staged.is_symlink() or not staged.is_dir()):
+        sys.exit("Unexpected build output. Installation stopped.")
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True, env=env,
+                   stderr=subprocess.DEVNULL, timeout=30)
+    return staged
+
+
 def build_and_install(source, target, env):
     # Keep the entire build on the destination volume for an atomic move.
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".update-desk-") as tmp:
-        staged = build(source, tmp, env)
-        if (staged.name != target.name or staged.parent.parent != Path(tmp)
-                or staged.parent.is_symlink() or staged.is_symlink() or not staged.is_dir()):
-            sys.exit("Unexpected build output. Installation stopped.")
-        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True, env=env,
-                       stderr=subprocess.DEVNULL, timeout=30)
+        staged = verified_build(source, tmp, target, env)
         require_empty_slot(target)
         staged.rename(target)
 

@@ -71,7 +71,31 @@ moving it into place. The installer cleans up after success, build errors
 and ordinary interruptions. A forced kill or power loss can leave files behind.
 This checks bundle integrity only. It does not authenticate a publisher or
 provide Apple notarization. The installer leaves existing copies in place
-and does not add any login items or automatic self-updates.
+and does not add login items, schedules or unattended updates.
+
+### Checks for Update Desk itself
+
+The initial checkout and the bundled public verification key are trust
+anchors. Inspect them before first use. On request the app reads version
+tags from the fixed LMGLabs-ai/mac-update-desk HTTPS repository using
+system Git and your configured Git authentication. GitHub receives these
+requests. Package inventory is not included.
+
+The helper uses macOS OpenSSH to verify the annotated tag signature in the
+Git namespace against the installed release-signers file. The signed tag
+binds the version, notes and commit. Installation fetches and verifies the
+same tag object again. Missing signatures, a changed selection, a different
+signing key, and non-increasing versions or build numbers stop installation.
+Key rotation requires a separately reviewed manual reinstall.
+
+After approval, the helper extracts a fixed set of build files from the
+signed commit. Those files run as your account. Review the source if you
+are uncertain about the publisher or the changes. The helper verifies the
+built bundle, exchanges it with the installed copy on the same volume and
+keeps the old version for recovery. The developer signature on the release
+tag does not provide Apple notarization. Local account integrity, the
+developer toolchain, Git configuration and protection of the release key
+remain essential.
 
 Never paste credentials into an install command, a bug report, or a chat.
 

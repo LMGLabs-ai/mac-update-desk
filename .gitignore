@@ -15,3 +15,6 @@
 !/test-window.sh
 !/verify-release.py
 !/test_release.py
+!/release-signers
+!/self_update.py
+!/test_self_update.py

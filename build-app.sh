@@ -14,7 +14,7 @@ mkdir -p -- "$parent"
 out=$(/usr/bin/mktemp -d "$parent/local.XXXXXXXX")
 app="$out/Update Desk.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp desk.py LICENSE "$app/Contents/Resources/"
+cp desk.py install.py self_update.py release-signers LICENSE "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -23,8 +23,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>Desk.icns</string>
 <key>CFBundleName</key><string>Update Desk</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>6</string>
-<key>CFBundleShortVersionString</key><string>0.2.4</string>
+<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>0.2.5</string>
+<key>UpdateDeskBeta</key><true/>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 LMGLabs.ai</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
