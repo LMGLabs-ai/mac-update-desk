@@ -15,11 +15,14 @@ Apple’s Command Line Tools or Xcode with Swift, Git and `/usr/bin/python3`
 (3.9 or newer). Use a native Terminal on Apple silicon. While the repository
 is private, Git needs HTTPS access to it through your GitHub account.
 
-From a trusted checkout, run this in Terminal from the project folder.
+Copy this **one line** into Terminal. It checks out the [pinned beta source](https://github.com/LMGLabs-ai/mac-update-desk/tree/71c34f553497172eb777ac4ecaf9c7b5ea02af3b)
+in a temporary directory before running the installer.
 
 ```sh
-/usr/bin/python3 -I install.py
+(d=$(mktemp -d) && git clone -qn https://github.com/LMGLabs-ai/mac-update-desk.git "$d" && git -C "$d" checkout -q --detach 71c34f553497172eb777ac4ecaf9c7b5ea02af3b && /usr/bin/python3 -I "$d/install.py")
 ```
+
+Already have a reviewed checkout? Run `/usr/bin/python3 -I install.py` from its root.
 
 The installer builds **Update Desk.app** locally, verifies its ad hoc signature,
 and puts it in **~/Applications**. It doesn’t launch the app, run Homebrew,
